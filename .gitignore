@@ -1,0 +1,5 @@
+.build/
+.DS_Store
+.sbectrum/config.toml
+.sbectrum/index/
+.sbectrum/feature-state/

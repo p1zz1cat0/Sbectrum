@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sbectrum · Markdown</title>
+  <link rel="stylesheet" href="markdown.css">
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #fff; color: #191519; }
+    main { max-width: 800px; margin: 0 auto; padding: clamp(28px, 6vh, 60px) 28px 60px; }
+    header { margin-bottom: 36px; font: 800 23px/1.5 ui-rounded, system-ui, sans-serif; letter-spacing: -.035em; }
+    ::selection { color: white; background: #732146; }
+    :focus-visible { outline: 3px solid #732146; outline-offset: 4px; }
+    @media (max-width: 480px) { main { padding-left: 22px; padding-right: 22px; } }
+  </style>
+</head>
+<body>
+  <main><header>sbectrum</header><article class="markdown">{{.}}</article></main>
+</body>
+</html>

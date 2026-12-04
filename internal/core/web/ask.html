@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e34479">
+  <title>Sbectrum · Ask</title>
+  <link rel="stylesheet" href="markdown.css">
+  <style>
+    :root { color-scheme: light; --ink: #191519; --muted: #755762; --pink: #fff0f5; --focus: #732146; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100svh; color: var(--ink); background: #e34479; background-image: linear-gradient(135deg, #db2f86 0%, #ed5d62 52%, #ff9c38 100%); font: 16px/1.5 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; }
+    ::selection { color: white; background: #732146; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+    button, textarea, input { font: inherit; }
+    button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:disabled { cursor: default; }
+    main { width: min(100%, 520px); margin: 0 auto; padding: clamp(28px, 6vh, 60px) 24px 32px; }
+    body.reading main { width: min(100%, 800px); }
+    #context article { padding: clamp(24px, 5vw, 40px); border-radius: 28px; background: white; }
+    #context .send { width: 100%; margin-top: 22px; }
+    .brand { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+    .wordmark { font-size: 27px; font-weight: 850; letter-spacing: -.035em; }
+    .brand span { font-size: 15px; font-weight: 750; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .progress { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; color: #000; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .steps { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 50%; }
+    .step { width: 6px; height: 6px; border-radius: 50%; background: rgb(25 21 25 / 24%); }
+    .step.current { width: 20px; border-radius: 6px; background: var(--ink); }
+    .step.done { background: var(--ink); }
+    .question { border: 0; min-width: 0; padding: 0; margin: 0; border-radius: 28px; background: white; overflow: hidden; box-shadow: 0 14px 32px rgb(103 29 47 / 12%); }
+    .question-head { padding: 28px 26px 24px; }
+    h2 { margin: 0; font-size: clamp(23px, 5vw, 28px); font-weight: 800; line-height: 1.3; letter-spacing: -.025em; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .answer-area { padding: 22px 24px 24px; background: var(--pink); }
+    .options { display: grid; gap: 10px; margin-bottom: 22px; }
+    .option { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid #e5cbd5; border-radius: 16px; background: white; cursor: pointer; transition: background .16s ease-out, border-color .16s ease-out, color .16s ease-out; }
+    .option:hover { border-color: #a97c8d; }
+    .option:has(:checked) { background: var(--ink); color: white; border-color: var(--ink); }
+    .option:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+    .option input { flex-shrink: 0; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--ink); }
+    .option:has(:checked) input { accent-color: white; }
+    .option input:focus-visible { outline: none; }
+    .option-copy { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .option strong { font-size: 15px; font-weight: 700; }
+    .option small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+    .option:has(:checked) small { color: #f1d4df; }
+    .answer-label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+    textarea { display: block; width: 100%; min-height: 96px; resize: vertical; padding: 15px 16px; color: var(--ink); caret-color: #9d285c; background: white; border: 1px solid #e5cbd5; border-radius: 16px; line-height: 1.55; }
+    .question.invalid textarea { border-color: #a51b40; }
+    .question-error { margin: 12px 0 0; color: #a51b40; font-size: 13px; font-weight: 650; }
+    .actions { display: flex; gap: 12px; margin-top: 22px; }
+    .send, .retry { min-height: 58px; padding: 14px 24px; border: 0; border-radius: 999px; color: white; background: var(--ink); font-size: 17px; font-weight: 750; }
+    .send { flex: 1; }
+    .send:hover, .retry:hover { background: #35252d; }
+    .send:active, .retry:active { transform: scale(.985); }
+    .send:disabled { opacity: .65; }
+    .back { display: grid; place-items: center; flex-shrink: 0; width: 58px; height: 58px; border: 0; border-radius: 50%; background: white; color: var(--ink); }
+    .back:hover { background: var(--pink); }
+    .back:disabled { opacity: .65; }
+    .back svg { width: 22px; height: 22px; }
+    .send:focus-visible, .back:focus-visible, .retry:focus-visible { outline-color: white; }
+    #status { min-height: 24px; margin: 14px 0 0; text-align: center; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+    .loading, .success { padding: 44px 26px; text-align: center; border-radius: 28px; background: white; }
+    .loading p, .success p { color: var(--muted); margin: 12px 0 0; }
+    .retry { margin-top: 22px; }
+    .success-mark { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 auto 24px; color: white; background: var(--ink); border-radius: 50%; }
+    .success-mark svg { width: 30px; height: 30px; }
+    @media (max-width: 380px) { main { padding-right: 18px; padding-left: 18px; } .question-head { padding: 24px 20px; } .answer-area { padding: 20px; } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } .send:active, .retry:active { transform: none; } }
+    @media (forced-colors: active) { .option:has(:checked) { outline: 2px solid Highlight; } .step { background: GrayText; } .step.current, .step.done { background: Highlight; } }
+  </style>
+</head>
+<body>
+<main>
+  <header class="brand"><div class="wordmark">sbectrum</div><span>ask</span></header>
+  <h1 class="sr-only">Answer questions from Sbectrum</h1>
+  <div id="loading" class="loading" role="status">
+    <h2 id="loading-title">Loading questions…</h2>
+    <p id="loading-message" hidden></p>
+    <button id="retry" class="retry" type="button" hidden>Try again</button>
+  </div>
+  <section id="context" tabindex="-1" aria-label="Background document" hidden>
+    <article id="context-document" class="markdown"></article>
+    <button id="start" class="send" type="button">开始回答</button>
+  </section>
+  <form id="form" hidden novalidate>
+    <div class="progress"><span id="progress" aria-live="polite"></span><div id="steps" class="steps" aria-hidden="true"></div></div>
+    <div id="cards"></div>
+    <div class="actions">
+      <button id="back" class="back" type="button" aria-label="Previous question" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+      <button id="send" class="send" type="submit">Send answer</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+  <section id="success" class="success" aria-labelledby="success-title" hidden>
+    <div class="success-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></div>
+    <h2 id="success-title" tabindex="-1">Sent!</h2>
+    <p>You can close this page.</p>
+  </section>
+</main>
+<script>
+const form = document.getElementById("form");
+const cards = document.getElementById("cards");
+const send = document.getElementById("send");
+const back = document.getElementById("back");
+const status = document.getElementById("status");
+const loading = document.getElementById("loading");
+const retry = document.getElementById("retry");
+const context = document.getElementById("context");
+const start = document.getElementById("start");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let questions = [];
+let current = 0;
+let busy = false;
+let hasContext = false;
+
+function controls() {
+  back.hidden = current === 0 && !hasContext;
+  back.setAttribute("aria-label", current === 0 && hasContext ? "Read background document" : "Previous question");
+  back.disabled = send.disabled = busy;
+  send.textContent = current === questions.length - 1 ? (questions.length === 1 ? "Send answer" : "Send answers") : "Next question";
+  document.getElementById("progress").textContent = `Question ${current + 1} of ${questions.length}`;
+  document.querySelectorAll(".step").forEach((step, i) => {
+    step.classList.toggle("current", i === current);
+    step.classList.toggle("done", i < current);
+  });
+}
+
+function answer(index) {
+  const card = cards.children[index];
+  return { id: questions[index].id, choice: card.querySelector("input:checked")?.value || "", message: card.querySelector("textarea").value.trim() };
+}
+
+function validate(index) {
+  const value = answer(index);
+  const valid = Boolean(value.choice || value.message);
+  const card = cards.children[index];
+  card.classList.toggle("invalid", !valid);
+  card.querySelector(".question-error").hidden = valid;
+  card.querySelector("textarea").setAttribute("aria-invalid", String(!valid));
+  if (!valid) card.querySelector("input, textarea").focus();
+  return valid;
+}
+
+async function switchQuestion(next) {
+  busy = true;
+  controls();
+  status.textContent = "";
+  const previous = cards.children[current];
+  const direction = next > current ? 1 : -1;
+  if (!reducedMotion.matches) {
+    await previous.animate([
+      { opacity: 1, transform: "translateX(0) rotate(0)" },
+      { opacity: 0, transform: `translateX(${-direction * 24}px) rotate(${-direction * 1.5}deg)` },
+    ], { duration: 140, easing: "ease-in" }).finished;
+  }
+  previous.hidden = true;
+  current = next;
+  const card = cards.children[current];
+  card.hidden = false;
+  controls();
+  if (!reducedMotion.matches) {
+    await card.animate([
+      { opacity: 0, transform: `translateX(${direction * 32}px) rotate(${direction * 1.5}deg) scale(.98)` },
+      { opacity: 1, transform: `translateX(${-direction * 3}px) rotate(0) scale(1)`, offset: .8 },
+      { opacity: 1, transform: "translateX(0) rotate(0) scale(1)" },
+    ], { duration: 280, easing: "cubic-bezier(.22, 1, .36, 1)" }).finished;
+  }
+  busy = false;
+  controls();
+  card.querySelector("h2").focus({ preventScroll: true });
+  card.scrollIntoView({ block: "nearest", behavior: "instant" });
+}
+
+async function loadQuestions() {
+  retry.hidden = true;
+  document.getElementById("loading-title").textContent = "Loading questions…";
+  document.getElementById("loading-message").hidden = true;
+  try {
+    const response = await fetch("api/questions");
+    if (!response.ok) throw new Error("Questions could not be loaded.");
+    const data = await response.json();
+    if (!Array.isArray(data.questions) || !data.questions.length) throw new Error("There are no questions to answer.");
+    questions = data.questions;
+    hasContext = Boolean(data.contextHTML);
+    document.getElementById("context-document").innerHTML = data.contextHTML || "";
+    const steps = document.getElementById("steps");
+    cards.replaceChildren();
+    steps.replaceChildren();
+    questions.forEach((q, index) => {
+      const card = document.createElement("fieldset");
+      card.className = "question";
+      card.hidden = index !== 0;
+      card.setAttribute("aria-labelledby", `question-${index}`);
+      const head = document.createElement("div");
+      head.className = "question-head";
+      const title = document.createElement("h2");
+      title.id = `question-${index}`;
+      title.tabIndex = -1;
+      title.textContent = q.message;
+      head.append(title);
+      const area = document.createElement("div");
+      area.className = "answer-area";
+      const hasOptions = Boolean(q.options?.length);
+      if (hasOptions) {
+        const options = document.createElement("div");
+        options.className = "options";
+        let selected = null;
+        options.addEventListener("input", event => {
+          if (event.target.type === "radio") selected = event.target.checked ? event.target : null;
+        });
+        options.addEventListener("keydown", event => {
+          if (event.key !== " " || event.target.type !== "radio" || !event.target.checked || event.target.disabled) return;
+          event.preventDefault();
+          event.target.click();
+        });
+        options.addEventListener("click", event => {
+          const input = event.target;
+          if (input.type !== "radio" || input.disabled || input !== selected) return;
+          // Use the stored selection. The browser checks the radio before click.
+          input.checked = false;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        for (const option of q.options) {
+          const label = document.createElement("label");
+          label.className = "option";
+          const input = document.createElement("input");
+          input.type = "radio";
+          input.name = `choice-${index}`;
+          input.value = option.label;
+          const copy = document.createElement("span");
+          copy.className = "option-copy";
+          const name = document.createElement("strong");
+          name.textContent = option.label;
+          copy.append(name);
+          if (option.detail) {
+            const detail = document.createElement("small");
+            detail.textContent = option.detail;
+            copy.append(detail);
+          }
+          label.append(input, copy);
+          options.append(label);
+        }
+        area.append(options);
+      }
+      const noteLabel = document.createElement("label");
+      noteLabel.className = "answer-label";
+      noteLabel.htmlFor = `answer-${index}`;
+      noteLabel.textContent = hasOptions ? "Answer or note" : "Your answer";
+      const note = document.createElement("textarea");
+      note.id = `answer-${index}`;
+      const error = document.createElement("p");
+      error.id = `error-${index}`;
+      error.className = "question-error";
+      error.textContent = hasOptions ? "Choose an option or write an answer." : "Write an answer.";
+      error.hidden = true;
+      error.setAttribute("role", "alert");
+      note.setAttribute("aria-describedby", error.id);
+      area.append(noteLabel, note, error);
+      card.append(head, area);
+      cards.append(card);
+      const step = document.createElement("span");
+      step.className = "step";
+      steps.append(step);
+    });
+    current = 0;
+    controls();
+    loading.hidden = true;
+    form.hidden = hasContext;
+    context.hidden = !hasContext;
+    document.body.classList.toggle("reading", hasContext);
+  } catch (error) {
+    document.getElementById("loading-title").textContent = "Couldn't load your questions";
+    document.getElementById("loading-message").textContent = `${error.message} Check that the ask session is still open, then try again.`;
+    document.getElementById("loading-message").hidden = false;
+    retry.hidden = false;
+  }
+}
+
+start.addEventListener("click", () => {
+  context.hidden = true;
+  form.hidden = false;
+  document.body.classList.remove("reading");
+  controls();
+  cards.children[current].querySelector("h2").focus({ preventScroll: true });
+  form.scrollIntoView({ block: "start", behavior: "instant" });
+});
+back.addEventListener("click", () => {
+  if (busy) return;
+  if (current > 0) { switchQuestion(current - 1); return; }
+  if (hasContext) {
+    form.hidden = true;
+    context.hidden = false;
+    document.body.classList.add("reading");
+    context.focus({ preventScroll: true });
+    context.scrollIntoView({ block: "start", behavior: "instant" });
+  }
+});
+retry.addEventListener("click", loadQuestions);
+form.addEventListener("input", () => {
+  const card = cards.children[current];
+  if (card.classList.contains("invalid") && (answer(current).choice || answer(current).message)) validate(current);
+});
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (busy || !validate(current)) return;
+  if (current < questions.length - 1) { await switchQuestion(current + 1); return; }
+  busy = true;
+  controls();
+  form.querySelectorAll("input, textarea").forEach(element => element.disabled = true);
+  send.textContent = "Sending…";
+  status.textContent = "";
+  try {
+    const response = await fetch("api/answers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answers: questions.map((_, index) => answer(index)) }) });
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error || "Your answers could not be sent.");
+    }
+    form.hidden = true;
+    document.getElementById("success").hidden = false;
+    document.getElementById("success-title").focus();
+  } catch (error) {
+    status.textContent = `${error.message} Your answers are still here. Try sending again while the ask session is open.`;
+    form.querySelectorAll("input, textarea").forEach(element => element.disabled = false);
+    busy = false;
+    controls();
+  }
+});
+loadQuestions();
+</script>
+</body>
+</html>
