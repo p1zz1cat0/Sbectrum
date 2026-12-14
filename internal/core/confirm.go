@@ -286,16 +286,22 @@ func confirmDoc(root, source string, markdown Markdown, previous Markdown, inHea
 	if err := checkDocAffects(root, source, markdown.Meta.DocAffects); err != nil {
 		return "", err
 	}
-	overview, notes, err := DocParts(markdown.Body)
-	if err != nil {
-		return "", err
+	body := strings.TrimSpace(markdown.Body)
+	if strings.Contains(body, Sentinel("overview")) || strings.Contains(body, Sentinel("notes")) {
+		legacy, err := legacyNotes()
+		if err != nil {
+			return "", err
+		}
+		if !legacy {
+			return "", fmt.Errorf("the body contains %s / %s sentinels; remove them, or set legacy_notes = true in ~/.sbectrum/config.toml to keep the legacy format", Sentinel("overview"), Sentinel("notes"))
+		}
+		// Legacy mode keeps the body as written, notes included, so an old
+		// doc stays confirmable while it migrates to one free text.
 	}
-	body := DocBody(overview, notes)
 	if !hasKey(yaml, "title") {
 		yaml = updateScalar(yaml, "title", InferredTitle(source))
 	}
-	before, _ := docText(previous.Body)
-	yaml = recordDates(yaml, inHead, visibleText(overview) != before, "overview_updated")
+	yaml = recordDates(yaml, inHead, docText(body) != docText(previous.Body), "overview_updated")
 	if markdown.Meta.Lifecycle == "active" {
 		if _, problems, err := SourceSections(root, source); err != nil {
 			return "", err

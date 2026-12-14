@@ -29,7 +29,9 @@ func documentHealth(root string) (HealthReport, error) {
 		return report, err
 	}
 	report.Files = len(files)
+	current := make(map[string]bool, len(files))
 	for _, file := range files {
+		current[file.Path] = true
 		if file.Lifecycle == nil {
 			report.Undocumented = append(report.Undocumented, file.Path)
 			continue
@@ -39,7 +41,7 @@ func documentHealth(root string) (HealthReport, error) {
 			report.Stale = append(report.Stale, file.Path)
 		}
 	}
-	orphans, err := ListOrphans(root)
+	orphans, err := orphanDocs(root, current)
 	if err != nil {
 		return report, err
 	}

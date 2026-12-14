@@ -2,8 +2,8 @@
 
 ## 配置放在哪
 
-- 仓库的 `.sbectrum/config.toml`：扫描范围（`source_roots`、`ignore`）。
-- 个人的 `~/.sbectrum/config.toml`：语义检索设置。
+- 仓库的 `.sbectrum/config.toml`：扫描范围（`source_roots`、`include`、`ignore`）。`include` 每项写成 `*.<后缀>`（如 `"*.ts"`），省略时用内置的默认后缀列表。
+- 个人的 `~/.sbectrum/config.toml`：语义检索设置，以及旧文档格式迁移开关 `legacy_notes`（为 `true` 时 `confirm` 才原样保留旧 sentinel 文档）。
 - 编辑 TOML 时保留无关的注释和键。
 
 ## 语义索引

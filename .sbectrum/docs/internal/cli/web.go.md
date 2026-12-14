@@ -3,6 +3,7 @@ title: "web"
 source_hash: "git:c3b042957cbbd943dcfec4eaf6f5aa2caf7b6c0a"
 created: "2026-12-04"
 lifecycle: "active"
+old: true
 ---
 
 <!-- sbectrum:overview -->

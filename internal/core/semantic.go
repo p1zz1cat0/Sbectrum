@@ -547,7 +547,7 @@ func scanForIndex(root string) ([]scannedFile, error) {
 			return nil, err
 		}
 		prefix := "File: " + file.Path + "\n"
-		if overview, _ := fileDoc(root, file.Path); overview != "" {
+		if overview := fileDoc(root, file.Path); overview != "" {
 			prefix += "Overview: " + cutBytes(strings.Join(strings.Fields(overview), " "), docLimit) + "\n"
 		}
 		prefix += "\n"
@@ -1123,16 +1123,15 @@ func judgeSource(source string, anchors []Chunk, budget int) string {
 	return out.String()
 }
 
-// judgeDoc returns overview and notes cut to docLimit bytes.
+// judgeDoc returns the doc overview cut to docLimit bytes.
 func judgeDoc(root, path string) string {
-	overview, notes := fileDoc(root, path)
-	return cutBytes(strings.TrimSpace(overview+"\n\n"+notes), docLimit)
+	return cutBytes(fileDoc(root, path), docLimit)
 }
 
-func fileDoc(root, path string) (overview, notes string) {
+func fileDoc(root, path string) string {
 	markdown, err := ReadMarkdown(DocPath(root, path))
 	if err != nil {
-		return "", ""
+		return ""
 	}
 	return docText(markdown.Body)
 }

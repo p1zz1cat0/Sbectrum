@@ -3,6 +3,7 @@ title: "cli"
 overview_updated: "2026-12-04"
 source_hash: "git:27efb1a2ea7b99d8b6343caae57ac6de80d9151e"
 lifecycle: active
+old: true
 ---
 
 <!-- sbectrum:overview -->

@@ -2,6 +2,7 @@
 title: "atomic"
 source_hash: "git:6cbf3100ceeddea9d9f87705faf0f38a13027bec"
 lifecycle: active
+old: true
 ---
 
 <!-- sbectrum:overview -->

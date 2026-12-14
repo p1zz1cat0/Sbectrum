@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,7 +22,7 @@ type BrokenLink struct {
 
 type SyncReport struct {
 	Moved            []Move       `json:"moved"`
-	Orphans          []string     `json:"orphans"`
+	RemovedOrphans   []string     `json:"removedOrphans"`
 	RemovedEmptyDocs []string     `json:"removedEmptyDocs"`
 	NewFiles         []string     `json:"newFiles"`
 	StaleDocs        []string     `json:"staleDocs"`
@@ -35,7 +34,7 @@ type SyncReport struct {
 }
 
 func Sync(root string) (SyncReport, error) {
-	report := SyncReport{Moved: []Move{}, Orphans: []string{}, RemovedEmptyDocs: []string{}, NewFiles: []string{}, StaleDocs: []string{}, BrokenLinks: []BrokenLink{}, Warnings: []string{}}
+	report := SyncReport{Moved: []Move{}, RemovedOrphans: []string{}, RemovedEmptyDocs: []string{}, NewFiles: []string{}, StaleDocs: []string{}, BrokenLinks: []BrokenLink{}, Warnings: []string{}}
 	config, err := LoadConfig(root)
 	if err != nil {
 		return report, err
@@ -45,85 +44,203 @@ func Sync(root string) (SyncReport, error) {
 		return report, err
 	}
 	report.ScannedCount = len(files)
-	current := map[string]bool{}
+	current := make(map[string]bool, len(files))
 	for _, file := range files {
 		current[file.Path] = true
 	}
-
-	renamed := map[string]string{}
-	for _, move := range worktreeRenames(root) {
-		renamed[move.From] = move.To
-		if err := RewriteAffects(root, move.From, move.To); err != nil {
-			return report, err
-		}
-		if err := rewriteDocAffects(root, move.From, move.To); err != nil {
-			return report, err
-		}
-	}
-	committed := committedRenames(root)
-	for from, to := range committed {
-		if !current[from] && current[to] {
-			if _, exists := renamed[from]; !exists {
-				renamed[from] = to
-			}
-			if err := RewriteAffects(root, from, to); err != nil {
-				return report, err
-			}
-			if err := rewriteDocAffects(root, from, to); err != nil {
-				return report, err
-			}
-		}
-	}
-
-	docs, err := listMarkdown(root, "docs")
+	renamed, err := applySyncRenames(root, current)
 	if err != nil {
 		return report, err
 	}
-	for _, doc := range docs {
-		source := strings.TrimSuffix(doc, ".md")
-		if to, ok := renamed[source]; ok && current[to] {
-			if docExists(root, to) {
-				if err := moveToOrphan(root, source); err != nil {
-					return report, err
-				}
-				report.Orphans = append(report.Orphans, source)
-			} else {
-				if err := moveDoc(root, source, to); err != nil {
-					return report, err
-				}
-				report.Moved = append(report.Moved, Move{From: source, To: to})
-			}
+	var kept []string
+	if report.Moved, report.RemovedOrphans, kept, err = reconcileDocs(root, current, renamed); err != nil {
+		return report, err
+	}
+	for _, source := range kept {
+		report.Warnings = append(report.Warnings, "orphan doc kept, git cannot restore its changes: "+DocRel(source))
+	}
+	docSet, keptDocs, removedEmpty, err := collectSyncedDocs(root)
+	if err != nil {
+		return report, err
+	}
+	report.RemovedEmptyDocs = removedEmpty
+	docRels := make([]string, 0, len(report.RemovedOrphans)+len(removedEmpty)+2*len(report.Moved))
+	for _, source := range report.RemovedOrphans {
+		docRels = append(docRels, DocRel(source))
+	}
+	for _, source := range removedEmpty {
+		docRels = append(docRels, DocRel(source))
+	}
+	for _, move := range report.Moved {
+		docRels = append(docRels, DocRel(move.From), DocRel(move.To))
+	}
+	if _, err := stageChanged(root, docRels); err != nil {
+		report.Warnings = append(report.Warnings, "git add: "+err.Error())
+	}
+	if report.StaleDocs, err = collectStaleDocs(root, keptDocs, current); err != nil {
+		return report, err
+	}
+	for path := range current {
+		if !docSet[path] {
+			report.NewFiles = append(report.NewFiles, path)
+		}
+	}
+	report.DocCount = len(keptDocs)
+	if report.BrokenLinks, err = brokenLinks(root, keptDocs); err != nil {
+		return report, err
+	}
+	if report.BrokenLinks == nil {
+		report.BrokenLinks = []BrokenLink{}
+	}
+	sort.Slice(report.Moved, func(i, j int) bool { return report.Moved[i].From < report.Moved[j].From })
+	sort.Strings(report.RemovedOrphans)
+	sort.Strings(report.RemovedEmptyDocs)
+	sort.Strings(report.NewFiles)
+	sort.Strings(report.StaleDocs)
+	report.Index, err = updateIndexOnSync(root)
+	if err != nil {
+		report.Warnings = append(report.Warnings, "index update: "+err.Error())
+	}
+	return report, nil
+}
+
+func applySyncRenames(root string, current map[string]bool) (map[string]string, error) {
+	renamed := map[string]string{}
+	moves := worktreeRenames(root)
+	for _, move := range moves {
+		renamed[move.From] = move.To
+	}
+	for from, to := range committedRenames(root) {
+		if current[from] || !current[to] {
 			continue
 		}
-		if !current[source] {
-			if err := moveToOrphan(root, source); err != nil {
-				return report, err
+		if _, exists := renamed[from]; !exists {
+			renamed[from] = to
+		}
+		moves = append(moves, Move{From: from, To: to})
+	}
+	if len(moves) == 0 {
+		return renamed, nil
+	}
+	return renamed, rewriteAllAffects(root, moves)
+}
+
+func rewriteAllAffects(root string, moves []Move) error {
+	targets := make(map[string]string, len(moves))
+	// Apply later moves to each destination before storing it.
+	for i := len(moves) - 1; i >= 0; i-- {
+		move := moves[i]
+		to := move.To
+		if next, ok := targets[to]; ok {
+			to = next
+		}
+		targets[move.From] = to
+	}
+	if err := rewriteRecordAffects(root, targets); err != nil {
+		return err
+	}
+	return rewriteDocAffects(root, targets)
+}
+
+// reconcileDocs moves the docs of renamed sources. It removes a doc whose
+// source is gone when git can restore it. It keeps the other orphan docs in
+// place and returns them as kept.
+func reconcileDocs(root string, current map[string]bool, renamed map[string]string) ([]Move, []string, []string, error) {
+	docs, err := listMarkdown(root, "docs")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	moved, removed, kept := []Move{}, []string{}, []string{}
+	for _, doc := range docs {
+		source := strings.TrimSuffix(doc, ".md")
+		to, renamedSource := renamed[source]
+		isRenamed := renamedSource && current[to]
+		if isRenamed && !docExists(root, to) {
+			if err := moveDoc(root, source, to); err != nil {
+				return nil, nil, nil, err
 			}
-			report.Orphans = append(report.Orphans, source)
+			moved = append(moved, Move{From: source, To: to})
+			continue
+		}
+		if current[source] && !isRenamed {
+			continue
+		}
+		if !gitCanRestore(root, DotDir+"/docs/"+doc) {
+			kept = append(kept, source)
+			continue
+		}
+		path := DocPath(root, source)
+		if err := os.Remove(path); err != nil {
+			return nil, nil, nil, err
+		}
+		removeEmptyParents(filepath.Dir(path), filepath.Join(root, DotDir, "docs"))
+		removed = append(removed, source)
+	}
+	return moved, removed, kept, nil
+}
+
+// gitCanRestore reports whether the file at rel is the same as in HEAD.
+func gitCanRestore(root, rel string) bool {
+	if !hasGitDir(root) {
+		return false
+	}
+	if _, err := git(root, nil, "cat-file", "-e", "HEAD:./"+rel); err != nil {
+		return false
+	}
+	_, err := git(root, nil, "diff", "--quiet", "HEAD", "--", rel)
+	return err == nil
+}
+
+// stageChanged stages the paths in rels that have changes that are not
+// staged, and returns them. Paths that git does not know are ignored.
+func stageChanged(root string, rels []string) ([]string, error) {
+	if len(rels) == 0 || !hasGitDir(root) {
+		return nil, nil
+	}
+	args := append([]string{"ls-files", "-z", "--modified", "--others", "--exclude-standard", "--"}, rels...)
+	output, err := git(root, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	changed := []string{}
+	seen := map[string]bool{}
+	for _, path := range strings.Split(string(output), "\x00") {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			changed = append(changed, path)
 		}
 	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	if _, err := git(root, nil, append([]string{"add", "-A", "--"}, changed...)...); err != nil {
+		return nil, err
+	}
+	return changed, nil
+}
 
-	docs, err = listMarkdown(root, "docs")
+func collectSyncedDocs(root string) (map[string]bool, []syncedDoc, []string, error) {
+	docs, err := listMarkdown(root, "docs")
 	if err != nil {
-		return report, err
+		return nil, nil, nil, err
 	}
 	docSet := make(map[string]bool, len(docs))
 	kept := make([]syncedDoc, 0, len(docs))
-	var activePaths []string
+	removedEmpty := []string{}
 	docsRoot := filepath.Join(root, DotDir, "docs")
 	for _, doc := range docs {
 		source := strings.TrimSuffix(doc, ".md")
 		docPath := filepath.Join(docsRoot, filepath.FromSlash(doc))
 		markdown, err := ReadMarkdown(docPath)
 		if err != nil {
-			return report, err
+			return nil, nil, nil, err
 		}
 		if BodyEmpty(markdown.Body) {
 			if err := os.Remove(docPath); err != nil {
-				return report, err
+				return nil, nil, nil, err
 			}
 			removeEmptyParents(filepath.Dir(docPath), docsRoot)
-			report.RemovedEmptyDocs = append(report.RemovedEmptyDocs, source)
+			removedEmpty = append(removedEmpty, source)
 			continue
 		}
 		docSet[source] = true
@@ -135,49 +252,36 @@ func Sync(root string) (SyncReport, error) {
 			attachments: markdown.Meta.Attachments,
 			affects:     markdown.Meta.Affects,
 		})
-		if markdown.Meta.Lifecycle == "active" {
-			activePaths = append(activePaths, source)
+	}
+	return docSet, kept, removedEmpty, nil
+}
+
+// collectStaleDocs skips a kept orphan doc, because its source is gone.
+func collectStaleDocs(root string, kept []syncedDoc, current map[string]bool) ([]string, error) {
+	stale := []string{}
+	var active []syncedDoc
+	var activePaths []string
+	for _, item := range kept {
+		if item.lifecycle == "active" && current[item.source] {
+			active = append(active, item)
+			activePaths = append(activePaths, item.source)
 		}
 	}
-	if len(activePaths) > 0 {
-		hashes := NewSourceHashes(root)
-		hashes.Warm(activePaths)
-		for _, item := range kept {
-			if item.lifecycle != "active" {
-				continue
-			}
-			hash, err := hashes.Hash(item.source)
-			if err != nil {
-				return report, err
-			}
-			if item.sourceHash == "" || item.sourceHash != hash {
-				report.StaleDocs = append(report.StaleDocs, item.source)
-			}
+	if len(activePaths) == 0 {
+		return stale, nil
+	}
+	hashes := NewSourceHashes(root)
+	hashes.Warm(activePaths)
+	for _, item := range active {
+		hash, err := hashes.Hash(item.source)
+		if err != nil {
+			return nil, err
+		}
+		if item.sourceHash == "" || item.sourceHash != hash {
+			stale = append(stale, item.source)
 		}
 	}
-	for path := range current {
-		if !docSet[path] {
-			report.NewFiles = append(report.NewFiles, path)
-		}
-	}
-	report.DocCount = len(kept)
-	report.BrokenLinks, err = brokenLinks(root, kept)
-	if err != nil {
-		return report, err
-	}
-	if report.BrokenLinks == nil {
-		report.BrokenLinks = []BrokenLink{}
-	}
-	sort.Slice(report.Moved, func(i, j int) bool { return report.Moved[i].From < report.Moved[j].From })
-	sort.Strings(report.Orphans)
-	sort.Strings(report.RemovedEmptyDocs)
-	sort.Strings(report.NewFiles)
-	sort.Strings(report.StaleDocs)
-	report.Index, err = updateIndexOnSync(root)
-	if err != nil {
-		report.Warnings = append(report.Warnings, "index update: "+err.Error())
-	}
-	return report, nil
+	return stale, nil
 }
 
 func moveDoc(root, from, to string) error {
@@ -189,22 +293,6 @@ func moveDoc(root, from, to string) error {
 		return err
 	}
 	removeEmptyParents(filepath.Dir(source), filepath.Join(root, DotDir, "docs"))
-	return nil
-}
-
-func moveToOrphan(root, source string) error {
-	from := DocPath(root, source)
-	to := filepath.Join(root, DotDir, "orphans", filepath.FromSlash(source)+".md")
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		return err
-	}
-	if _, err := os.Stat(to); err == nil {
-		return fmt.Errorf("orphan already exists: %s", source)
-	}
-	if err := os.Rename(from, to); err != nil {
-		return err
-	}
-	removeEmptyParents(filepath.Dir(from), filepath.Join(root, DotDir, "docs"))
 	return nil
 }
 

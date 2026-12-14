@@ -33,6 +33,8 @@ type OrphanItem struct {
 	Path string `json:"path"`
 }
 
+// docIndex lists documented sources once. Callers test membership in the
+// set; they do not stat a doc path for every undocumented source.
 func docIndex(root string) (map[string]struct{}, error) {
 	docs, err := listMarkdown(root, "docs")
 	if err != nil {
@@ -88,6 +90,7 @@ func ListFiles(root string, filter FileFilter) ([]FileItem, error) {
 	}
 	if len(active) > 0 {
 		hashes := NewSourceHashes(root)
+		// Warm reads active hashes in one batch, not one by one.
 		hashes.Warm(activePaths)
 		for _, entry := range active {
 			hash, err := hashes.Hash(entry.path)
@@ -125,14 +128,34 @@ func ListRegistry(root, kind string, all bool) ([]RegistryItem, error) {
 	return result, nil
 }
 
+// ListOrphans returns the docs whose source is not in the scan. Sync removes
+// them when git can restore them.
 func ListOrphans(root string) ([]OrphanItem, error) {
-	files, err := listMarkdown(root, "orphans")
+	config, err := LoadConfig(root)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]OrphanItem, 0, len(files))
+	files, err := Scan(root, config)
+	if err != nil {
+		return nil, err
+	}
+	current := make(map[string]bool, len(files))
 	for _, file := range files {
-		result = append(result, OrphanItem{Path: strings.TrimSuffix(file, ".md")})
+		current[file.Path] = true
+	}
+	return orphanDocs(root, current)
+}
+
+func orphanDocs(root string, current map[string]bool) ([]OrphanItem, error) {
+	docs, err := listMarkdown(root, "docs")
+	if err != nil {
+		return nil, err
+	}
+	result := []OrphanItem{}
+	for _, doc := range docs {
+		if source := strings.TrimSuffix(doc, ".md"); !current[source] {
+			result = append(result, OrphanItem{Path: source})
+		}
 	}
 	return result, nil
 }
@@ -144,7 +167,6 @@ type DocQuery struct {
 	OverviewUpdated string       `json:"overviewUpdated,omitempty"`
 	Stale           bool         `json:"stale"`
 	Overview        string       `json:"overview"`
-	Notes           string       `json:"notes"`
 	Attachments     []Attachment `json:"attachments"`
 }
 
@@ -183,6 +205,26 @@ func docSourceTarget(target string) (string, bool) {
 }
 
 func Query(root, target string, all bool) (any, error) {
+	return query(root, target, all, nil)
+}
+
+// QueryBatch reuses reverse affects across queries in one read-only CLI run.
+type QueryBatch struct {
+	root  string
+	cache incomingCache
+}
+
+// NewQueryBatch creates a query batch for one read-only CLI run.
+func NewQueryBatch(root string) *QueryBatch {
+	return &QueryBatch{root: root}
+}
+
+// Query reads one target and reuses the shared reverse affects cache.
+func (b *QueryBatch) Query(target string, all bool) (any, error) {
+	return query(b.root, target, all, &b.cache)
+}
+
+func query(root, target string, all bool, cache *incomingCache) (any, error) {
 	if source, ok := docSourceTarget(target); ok {
 		target = source
 	}
@@ -199,14 +241,13 @@ func Query(root, target string, all bool) (any, error) {
 		var targetDoc *Markdown
 		if markdown, err := ReadMarkdown(DocPath(root, target)); err == nil {
 			targetDoc = &markdown
-			overview, notes := docText(markdown.Body)
-			result.Doc = &DocQuery{Title: markdown.Meta.Title, Lifecycle: markdown.Meta.Lifecycle, Created: markdown.Meta.Created, OverviewUpdated: markdown.Meta.OverviewUpdated, Stale: markdown.Meta.Lifecycle == "active" && markdown.Meta.SourceHash != hash, Overview: overview, Notes: notes, Attachments: markdown.Meta.Attachments}
+			result.Doc = &DocQuery{Title: markdown.Meta.Title, Lifecycle: markdown.Meta.Lifecycle, Created: markdown.Meta.Created, OverviewUpdated: markdown.Meta.OverviewUpdated, Stale: markdown.Meta.Lifecycle == "active" && markdown.Meta.SourceHash != hash, Overview: docText(markdown.Body), Attachments: markdown.Meta.Attachments}
 		} else if errors.Is(err, os.ErrNotExist) {
-			result.Hint = "write " + DotDir + "/docs/" + target + ".md, then run `sbec confirm " + target + "` to create its document"
+			result.Hint = "write " + DocRel(target) + ", then run `sbec confirm " + target + "` to create its document"
 		} else {
 			return nil, err
 		}
-		if result.Affects, err = fileAffectsFor(root, target, targetDoc); err != nil {
+		if result.Affects, err = fileAffectsFor(root, target, targetDoc, cache); err != nil {
 			return nil, err
 		}
 		for _, kind := range entryKinds {
@@ -231,7 +272,7 @@ func Query(root, target string, all bool) (any, error) {
 		}
 		var bodies []string
 		if result.Doc != nil {
-			bodies = append(bodies, result.Doc.Overview, result.Doc.Notes)
+			bodies = append(bodies, result.Doc.Overview)
 		}
 		result.References = queryReferences(root, bodies...)
 		return result, nil

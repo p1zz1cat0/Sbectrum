@@ -38,15 +38,37 @@ func checkConfigSchema(values map[string]any) error {
 	return nil
 }
 
-var sourceExtensions = map[string]bool{
-	".swift": true, ".c": true, ".h": true, ".cpp": true, ".cc": true,
-	".cxx": true, ".hpp": true, ".hh": true, ".m": true, ".mm": true, ".py": true, ".go": true,
+// defaultInclude applies when config.toml has no include key.
+var defaultInclude = []string{
+	"*.swift", "*.c", "*.h", "*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hh", "*.m", "*.mm", "*.py", "*.go",
 }
 
 type Config struct {
 	Schema      int      `json:"schema"`
 	SourceRoots []string `json:"source_roots"`
+	Include     []string `json:"include,omitempty"`
 	Ignore      []string `json:"ignore"`
+}
+
+// includeExtensions returns the lower-case extensions (".go") of include
+// patterns. Each pattern must be "*.<ext>". The ext has no dot, because
+// filepath.Ext gives only the last part: "*.d.ts" can never match.
+func includeExtensions(patterns []string) (map[string]bool, error) {
+	if patterns == nil {
+		patterns = defaultInclude
+	}
+	if len(patterns) == 0 {
+		return nil, errors.New("invalid config.toml: include must not be empty")
+	}
+	extensions := make(map[string]bool, len(patterns))
+	for _, pattern := range patterns {
+		ext, ok := strings.CutPrefix(pattern, "*.")
+		if !ok || ext == "" || strings.ContainsAny(ext, "*?[]/\\.") {
+			return nil, fmt.Errorf("invalid config.toml: include pattern must be *.<extension>: %q", pattern)
+		}
+		extensions["."+strings.ToLower(ext)] = true
+	}
+	return extensions, nil
 }
 
 type File struct {
@@ -67,7 +89,7 @@ func Init(path string) (string, Config, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", Config{}, err
 	}
-	for _, name := range []string{"docs", "features", "guides", "attachments", "orphans"} {
+	for _, name := range []string{"docs", "features", "guides", "attachments"} {
 		if err := os.MkdirAll(filepath.Join(dot, name), 0o755); err != nil {
 			return "", Config{}, err
 		}
@@ -76,8 +98,8 @@ func Init(path string) (string, Config, error) {
 	if info, err := os.Stat(filepath.Join(root, "Sources")); err == nil && info.IsDir() {
 		roots = []string{"Sources"}
 	}
-	config := Config{Schema: configSchema, SourceRoots: roots, Ignore: []string{}}
-	if err := writeConfigMap(root, map[string]any{"schema": config.Schema, "source_roots": config.SourceRoots, "ignore": config.Ignore}); err != nil {
+	config := Config{Schema: configSchema, SourceRoots: roots, Include: defaultInclude, Ignore: []string{}}
+	if err := writeConfigMap(root, map[string]any{"schema": config.Schema, "source_roots": config.SourceRoots, "include": config.Include, "ignore": config.Ignore}); err != nil {
 		return "", Config{}, err
 	}
 	return root, config, nil
@@ -118,6 +140,9 @@ func LoadConfig(root string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid config.toml: source_root must be repository-relative: %s", sourceRoot)
 		}
 	}
+	if _, err := includeExtensions(config.Include); err != nil {
+		return Config{}, err
+	}
 	return config, nil
 }
 
@@ -133,6 +158,10 @@ func Scan(root string, config Config) ([]File, error) {
 	var seen map[string]struct{}
 	if len(config.SourceRoots) > 1 {
 		seen = map[string]struct{}{}
+	}
+	extensions, err := includeExtensions(config.Include)
+	if err != nil {
+		return nil, err
 	}
 	var files []File
 	for _, sourceRoot := range config.SourceRoots {
@@ -173,7 +202,7 @@ func Scan(root string, config Config) ([]File, error) {
 				}
 				return nil
 			}
-			if isDir || entry.Type()&os.ModeSymlink != 0 || !hasSourceExtension(rel) {
+			if isDir || entry.Type()&os.ModeSymlink != 0 || !extensions[strings.ToLower(filepath.Ext(rel))] {
 				return nil
 			}
 			if seen != nil {
@@ -191,17 +220,6 @@ func Scan(root string, config Config) ([]File, error) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
-}
-
-func hasSourceExtension(path string) bool {
-	ext := filepath.Ext(path)
-	if ext == "" {
-		return false
-	}
-	if sourceExtensions[ext] {
-		return true
-	}
-	return sourceExtensions[strings.ToLower(ext)]
 }
 
 func ignored(path string, isDir bool, rules []string) bool {
@@ -244,6 +262,11 @@ func HashFile(path string) (string, error) {
 	return hashBytes(data), nil
 }
 
+// DocRel returns the repository-relative POSIX path of a source file doc.
+func DocRel(sourcePath string) string {
+	return DotDir + "/docs/" + sourcePath + ".md"
+}
+
 func DocPath(root, sourcePath string) string {
 	return filepath.Join(root, DotDir, "docs", filepath.FromSlash(sourcePath)+".md")
 }
@@ -274,7 +297,11 @@ func ValidateSourcePath(root, path string) error {
 			break
 		}
 	}
-	if !inSourceRoot || ignored(path, false, config.Ignore) || !hasSourceExtension(path) {
+	extensions, err := includeExtensions(config.Include)
+	if err != nil {
+		return err
+	}
+	if !inSourceRoot || ignored(path, false, config.Ignore) || !extensions[strings.ToLower(filepath.Ext(path))] {
 		return fmt.Errorf("source file is outside the configured scan: %s", path)
 	}
 	return nil

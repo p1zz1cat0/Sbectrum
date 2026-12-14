@@ -40,6 +40,9 @@ type AffectWarning struct {
 //	  - Sources/a.go
 //	  - path: Sources/b.go
 //	    why: reason
+//
+// The why uses the block form: an inline map splits fields at commas, and a
+// why can contain a comma.
 func parseAffects(lines []string, start int, inline string) ([]Affect, int) {
 	if strings.TrimSpace(inline) == "[]" {
 		return nil, start
@@ -263,12 +266,63 @@ func fileAffects(root, source string) ([]FileAffect, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return fileAffectsFor(root, source, targetDoc)
+	return fileAffectsFor(root, source, targetDoc, nil)
+}
+
+type incomingCache struct {
+	byTarget map[string][]FileAffect
+}
+
+func (c *incomingCache) lookup(root, source string, targetDoc *Markdown) ([]FileAffect, error) {
+	// Keep the index only after a full scan succeeds. A partial index can
+	// hide an error from a later target.
+	if c.byTarget == nil {
+		index, err := buildIncomingIndex(root, source, targetDoc)
+		if err != nil {
+			return nil, err
+		}
+		c.byTarget = index
+	}
+	return c.byTarget[source], nil
+}
+
+// buildIncomingIndex scans all file docs once and maps each target path to its
+// incoming affects. It skips self links because fileAffectsFor reads them from
+// the target document directly.
+func buildIncomingIndex(root, cachedSource string, cachedDoc *Markdown) (map[string][]FileAffect, error) {
+	docs, err := listMarkdown(root, "docs")
+	if err != nil {
+		return nil, err
+	}
+	index := map[string][]FileAffect{}
+	buf := make([]byte, 4096)
+	docsRoot := filepath.Join(root, DotDir, "docs")
+	for _, doc := range docs {
+		from := strings.TrimSuffix(doc, ".md")
+		var affects []Affect
+		if from == cachedSource && cachedDoc != nil {
+			if cachedDoc.Meta.Lifecycle == "active" {
+				affects = cachedDoc.Meta.DocAffects
+			}
+		} else {
+			affects, err = readDocAffects(filepath.Join(docsRoot, filepath.FromSlash(doc)), buf)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, affect := range affects {
+			if affect.Path == from {
+				continue
+			}
+			index[affect.Path] = append(index[affect.Path], FileAffect{Path: from, Why: affect.Why, Incoming: true})
+		}
+	}
+	return index, nil
 }
 
 // fileAffectsFor returns declared and incoming affects for source.
 // It reuses targetDoc instead of reading the target document again.
-func fileAffectsFor(root, source string, targetDoc *Markdown) ([]FileAffect, error) {
+func fileAffectsFor(root, source string, targetDoc *Markdown, cache *incomingCache) ([]FileAffect, error) {
 	result := []FileAffect{}
 	var incoming []FileAffect
 	if targetDoc != nil && targetDoc.Meta.Lifecycle == "active" {
@@ -279,24 +333,32 @@ func fileAffectsFor(root, source string, targetDoc *Markdown) ([]FileAffect, err
 			}
 		}
 	}
-	docs, err := listMarkdown(root, "docs")
-	if err != nil {
-		return nil, err
-	}
-	buf := make([]byte, 4096)
-	docsRoot := filepath.Join(root, DotDir, "docs")
-	for _, doc := range docs {
-		from := strings.TrimSuffix(doc, ".md")
-		if from == source {
-			continue
-		}
-		affects, err := readDocAffects(filepath.Join(docsRoot, filepath.FromSlash(doc)), buf)
+	if cache != nil {
+		cached, err := cache.lookup(root, source, targetDoc)
 		if err != nil {
 			return nil, err
 		}
-		for _, affect := range affects {
-			if affect.Path == source {
-				incoming = append(incoming, FileAffect{Path: from, Why: affect.Why, Incoming: true})
+		incoming = append(incoming, cached...)
+	} else {
+		docs, err := listMarkdown(root, "docs")
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, 4096)
+		docsRoot := filepath.Join(root, DotDir, "docs")
+		for _, doc := range docs {
+			from := strings.TrimSuffix(doc, ".md")
+			if from == source {
+				continue
+			}
+			affects, err := readDocAffects(filepath.Join(docsRoot, filepath.FromSlash(doc)), buf)
+			if err != nil {
+				return nil, err
+			}
+			for _, affect := range affects {
+				if affect.Path == source {
+					incoming = append(incoming, FileAffect{Path: from, Why: affect.Why, Incoming: true})
+				}
 			}
 		}
 	}
@@ -304,10 +366,8 @@ func fileAffectsFor(root, source string, targetDoc *Markdown) ([]FileAffect, err
 	return append(result, incoming...), nil
 }
 
-// rewriteDocAffects follows a rename in the affects of every file doc. It
-// edits only the path of the item, so the why lines and the rest of the
-// frontmatter stay the same.
-func rewriteDocAffects(root, from, to string) error {
+// Update only the path lines. Keep the reasons and the document body.
+func rewriteDocAffects(root string, targets map[string]string) error {
 	docs, err := listMarkdown(root, "docs")
 	if err != nil {
 		return err
@@ -318,11 +378,12 @@ func rewriteDocAffects(root, from, to string) error {
 		if err != nil {
 			return err
 		}
-		if !contains(affectPaths(markdown.Meta.DocAffects), from) {
+		if len(markdown.Meta.DocAffects) == 0 {
 			continue
 		}
 		lines := yamlLines(markdown.YAML)
 		inAffects := false
+		changed := false
 		for i, line := range lines {
 			if !indented(line) {
 				inAffects = strings.HasPrefix(line, "affects:")
@@ -337,9 +398,14 @@ func rewriteDocAffects(root, from, to string) error {
 			if key, rest, ok := strings.Cut(text, ":"); ok && strings.TrimSpace(key) == "path" {
 				value = rest
 			}
-			if scalar(value) == from {
+			from := scalar(value)
+			if to, ok := targets[from]; ok && from != to {
+				changed = true
 				lines[i] = line[:strings.LastIndex(line, strings.TrimSpace(value))] + quote(to)
 			}
+		}
+		if !changed {
+			continue
 		}
 		markdown.YAML = strings.Join(lines, "\n")
 		if err := writeAtomic(path, []byte(renderMarkdown(markdown.YAML, markdown.Body))); err != nil {
@@ -351,7 +417,8 @@ func rewriteDocAffects(root, from, to string) error {
 
 // CheckAffects compares the staged changes with the checked affects (the
 // entries with a why). It returns one warning for each pair of files with only
-// one side staged.
+// one side staged. It keeps no state: one commit is the "change together"
+// boundary, so a change split over two commits gets one false reminder.
 func CheckAffects(root string) ([]AffectWarning, error) {
 	staged, err := stagedFiles(root)
 	if err != nil {
@@ -387,6 +454,25 @@ func CheckAffects(root string) ([]AffectWarning, error) {
 		return result[i].Changed < result[j].Changed || result[i].Changed == result[j].Changed && result[i].Unchanged < result[j].Unchanged
 	})
 	return result, nil
+}
+
+// StagePairedDocs stages the docs of the staged sources, so that a doc goes
+// into the same commit as its source. It returns the staged doc paths.
+// ponytail: a partial commit ("git commit <path>") uses a temporary index;
+// the docs go into that index only.
+func StagePairedDocs(root string) ([]string, error) {
+	staged, err := stagedFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	docs := []string{}
+	for path := range staged {
+		if !strings.HasPrefix(path, DotDir+"/") {
+			docs = append(docs, DocRel(path))
+		}
+	}
+	sort.Strings(docs)
+	return stageChanged(root, docs)
 }
 
 // stagedFiles returns the staged paths. A staged submodule commit also adds

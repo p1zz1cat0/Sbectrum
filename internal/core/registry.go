@@ -320,76 +320,84 @@ func EditTarget(root, target string, edit Edit) (any, error) {
 		target = source
 	}
 	if err := ValidateSourcePath(root, target); err == nil {
-		if edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 {
-			return nil, fmt.Errorf("docs only support --title and --lifecycle")
-		}
-		path := DocPath(root, target)
-		markdown, err := ReadMarkdown(path)
-		if err != nil {
-			return nil, err
-		}
-		if edit.Title != nil {
-			markdown.YAML = updateScalar(markdown.YAML, "title", *edit.Title)
-		}
-		if edit.Lifecycle != "" {
-			if !lifecycles[edit.Lifecycle] {
-				return nil, fmt.Errorf("unknown lifecycle %q", edit.Lifecycle)
-			}
-			markdown.YAML = updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle)
-		}
-		if err := writeAtomic(path, []byte(renderMarkdown(markdown.YAML, markdown.Body))); err != nil {
-			return nil, err
-		}
-		updated, _ := ReadMarkdown(path)
-		return map[string]any{"kind": "doc", "path": target, "title": updated.Meta.Title, "lifecycle": updated.Meta.Lifecycle}, nil
+		return editDocTarget(root, target, edit)
 	}
 	if relative, child, ok := featureChild(root, target); ok {
-		if child == "README.md" || edit.Title != nil || edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 || edit.Target != nil {
-			return nil, fmt.Errorf("handoff editing only supports --lifecycle; edit child text directly")
-		}
-		if !lifecycles[edit.Lifecycle] {
-			return nil, fmt.Errorf("invalid handoff lifecycle")
-		}
-		path := filepath.Join(root, filepath.FromSlash(relative))
-		markdown, err := ReadMarkdown(path)
-		if err != nil {
-			return nil, err
-		}
-		if edit.Lifecycle == "active" {
-			dir := strings.Split(strings.TrimPrefix(relative, DotDir+"/features/"), "/")[0]
-			record, err := loadFeature(root, dir+".md", true)
-			if err != nil {
-				return nil, err
-			}
-			for _, snapshot := range record.Feature.Handoffs {
-				if snapshot.Lifecycle == "active" && snapshot.Path != relative {
-					return nil, fmt.Errorf("another handoff is active; supersede it first")
-				}
-			}
-		}
-		if err := writeAtomic(path, []byte(renderMarkdown(updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle), markdown.Body))); err != nil {
-			return nil, err
-		}
-		record, _, err := QueryFeatureChild(root, target)
-		return record, err
+		return editFeatureChild(root, target, relative, child, edit)
 	}
+	return editRecordTarget(root, target, edit)
+}
+
+func editDocTarget(root, target string, edit Edit) (any, error) {
+	if edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 {
+		return nil, fmt.Errorf("docs only support --title and --lifecycle")
+	}
+	path := DocPath(root, target)
+	markdown, err := ReadMarkdown(path)
+	if err != nil {
+		return nil, err
+	}
+	if edit.Title != nil {
+		markdown.YAML = updateScalar(markdown.YAML, "title", *edit.Title)
+	}
+	if edit.Lifecycle != "" {
+		if !lifecycles[edit.Lifecycle] {
+			return nil, fmt.Errorf("unknown lifecycle %q", edit.Lifecycle)
+		}
+		markdown.YAML = updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle)
+	}
+	if err := writeAtomic(path, []byte(renderMarkdown(markdown.YAML, markdown.Body))); err != nil {
+		return nil, err
+	}
+	updated, _ := ReadMarkdown(path)
+	return map[string]any{"kind": "doc", "path": target, "title": updated.Meta.Title, "lifecycle": updated.Meta.Lifecycle}, nil
+}
+
+func editFeatureChild(root, target, relative, child string, edit Edit) (any, error) {
+	if child == "README.md" || edit.Title != nil || edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 || edit.Target != nil {
+		return nil, fmt.Errorf("handoff editing only supports --lifecycle; edit child text directly")
+	}
+	if !lifecycles[edit.Lifecycle] {
+		return nil, fmt.Errorf("invalid handoff lifecycle")
+	}
+	path := filepath.Join(root, filepath.FromSlash(relative))
+	markdown, err := ReadMarkdown(path)
+	if err != nil {
+		return nil, err
+	}
+	if edit.Lifecycle == "active" {
+		if err := ensureNoOtherActiveHandoff(root, relative); err != nil {
+			return nil, err
+		}
+	}
+	if err := writeAtomic(path, []byte(renderMarkdown(updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle), markdown.Body))); err != nil {
+		return nil, err
+	}
+	record, _, err := QueryFeatureChild(root, target)
+	return record, err
+}
+
+func ensureNoOtherActiveHandoff(root, relative string) error {
+	dir := strings.Split(strings.TrimPrefix(relative, DotDir+"/features/"), "/")[0]
+	record, err := loadFeature(root, dir+".md", true)
+	if err != nil {
+		return err
+	}
+	for _, snapshot := range record.Feature.Handoffs {
+		if snapshot.Lifecycle == "active" && snapshot.Path != relative {
+			return fmt.Errorf("another handoff is active; supersede it first")
+		}
+	}
+	return nil
+}
+
+func editRecordTarget(root, target string, edit Edit) (any, error) {
 	kind, file, err := ResolveRecord(root, target)
 	if err != nil {
 		return nil, err
 	}
-	if kind != "features" && edit.Status != "" {
-		return nil, fmt.Errorf("--status is only valid for features")
-	}
-	if edit.Lifecycle != "" && !lifecycles[edit.Lifecycle] {
-		return nil, fmt.Errorf("unknown lifecycle %q", edit.Lifecycle)
-	}
-	if edit.Status != "" && !validStatus(kind, edit.Status) {
-		return nil, fmt.Errorf("unknown status %q for %s", edit.Status, kind)
-	}
-	for _, path := range append(append([]string{}, edit.Link...), edit.Unlink...) {
-		if err := validateAffect(root, kind, path); err != nil {
-			return nil, err
-		}
+	if err := validateRecordEdit(root, kind, edit); err != nil {
+		return nil, err
 	}
 	path := recordPath(root, kind, file)
 	markdown, err := ReadMarkdown(path)
@@ -405,16 +413,8 @@ func EditTarget(root, target string, edit Edit) (any, error) {
 	if edit.Status != "" {
 		markdown.YAML = updateScalar(markdown.YAML, "status", edit.Status)
 	}
-	affects := append([]string{}, markdown.Meta.Affects...)
-	for _, linked := range edit.Link {
-		if !contains(affects, linked) {
-			affects = append(affects, linked)
-		}
-	}
-	for _, unlinked := range edit.Unlink {
-		affects = remove(affects, unlinked)
-	}
 	if len(edit.Link) > 0 || len(edit.Unlink) > 0 {
+		affects := mergeRecordAffects(markdown.Meta.Affects, edit.Link, edit.Unlink)
 		markdown.YAML = updateList(markdown.YAML, "affects", uniqueSorted(affects))
 	}
 	if err := writeAtomic(path, []byte(renderMarkdown(markdown.YAML, markdown.Body))); err != nil {
@@ -423,18 +423,55 @@ func EditTarget(root, target string, edit Edit) (any, error) {
 	return loadRecord(root, kind, file)
 }
 
-func RewriteAffects(root, from, to string) error {
+func validateRecordEdit(root, kind string, edit Edit) error {
+	if kind != "features" && edit.Status != "" {
+		return fmt.Errorf("--status is only valid for features")
+	}
+	if edit.Lifecycle != "" && !lifecycles[edit.Lifecycle] {
+		return fmt.Errorf("unknown lifecycle %q", edit.Lifecycle)
+	}
+	if edit.Status != "" && !validStatus(kind, edit.Status) {
+		return fmt.Errorf("unknown status %q for %s", edit.Status, kind)
+	}
+	for _, path := range append(append([]string{}, edit.Link...), edit.Unlink...) {
+		if err := validateAffect(root, kind, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mergeRecordAffects(existing, link, unlink []string) []string {
+	affects := append([]string{}, existing...)
+	for _, linked := range link {
+		if !contains(affects, linked) {
+			affects = append(affects, linked)
+		}
+	}
+	for _, unlinked := range unlink {
+		affects = remove(affects, unlinked)
+	}
+	return affects
+}
+
+func rewriteRecordAffects(root string, targets map[string]string) error {
 	for _, kind := range entryKinds {
 		records, err := Records(root, kind)
 		if err != nil {
 			return err
 		}
 		for _, record := range records {
-			if !contains(record.Affects, from) {
+			values := record.Affects
+			changed := false
+			for i, path := range values {
+				if to, ok := targets[path]; ok && path != to {
+					values[i] = to
+					changed = true
+				}
+			}
+			if !changed {
 				continue
 			}
-			values := remove(record.Affects, from)
-			values = append(values, to)
 			path := recordPath(root, kind, record.File)
 			markdown, err := ReadMarkdown(path)
 			if err != nil {

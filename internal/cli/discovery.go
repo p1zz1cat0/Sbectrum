@@ -71,6 +71,10 @@ func (cmd *QueryCmd) Run(ctx *Context) error {
 	if !fromPipe && len(targets) == 0 {
 		return errors.New("query needs targets or stdin")
 	}
+	var batch *core.QueryBatch
+	if len(targets) > 1 {
+		batch = core.NewQueryBatch(root)
+	}
 	printed := 0
 	var failures []string
 	for _, raw := range targets {
@@ -80,7 +84,12 @@ func (cmd *QueryCmd) Run(ctx *Context) error {
 			continue
 		}
 		display := displayTarget(ctx.CWD, root, raw, resolved)
-		value, err := core.Query(root, resolved, cmd.All)
+		var value any
+		if batch != nil {
+			value, err = batch.Query(resolved, cmd.All)
+		} else {
+			value, err = core.Query(root, resolved, cmd.All)
+		}
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %s", display, sanitizeWorkspacePaths(ctx.CWD, root, err.Error())))
 			continue
@@ -177,8 +186,7 @@ func printItems(writer io.Writer, cwd, root, kind string, items any) error {
 		}
 	case []core.OrphanItem:
 		for _, item := range values {
-			orphanRel := core.DotDir + "/orphans/" + item.Path + ".md"
-			fmt.Fprintln(writer, relPOSIX(cwd, root, orphanRel))
+			fmt.Fprintln(writer, relPOSIX(cwd, root, core.DocRel(item.Path)))
 		}
 	}
 	return nil

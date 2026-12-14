@@ -31,9 +31,6 @@ func printQuery(writer io.Writer, cwd, root string, value any) error {
 			if overview := strings.TrimSpace(result.Doc.Overview); overview != "" {
 				fmt.Fprintf(writer, "\n%s\n", overview)
 			}
-			if notes := strings.TrimSpace(result.Doc.Notes); notes != "" {
-				fmt.Fprintf(writer, "\n## 维护笔记\n\n%s\n", notes)
-			}
 		}
 		if len(result.Related.Guides)+len(result.Related.Features)+len(result.Affects) > 0 {
 			fmt.Fprintln(writer)

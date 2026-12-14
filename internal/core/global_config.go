@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -69,6 +70,40 @@ func containsIgnoreLine(body, line string) bool {
 		}
 	}
 	return false
+}
+
+// legacyNotes reports the user-level legacy_notes switch. It lets confirm
+// keep a file doc in the old overview/notes sentinel format during the
+// migration to one free-text body. It lives in the user config, not the
+// repository config, so it never enters a commit.
+func legacyNotes() (bool, error) {
+	dir, err := globalConfigDir()
+	if err != nil {
+		return false, err
+	}
+	full := filepath.Join(dir, configName)
+	path := full
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, err := filepath.Rel(home, full); err == nil && filepath.IsLocal(rel) {
+			path = "~/" + filepath.ToSlash(rel)
+		}
+	}
+	raw, err := readConfigFile(full)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	value, ok := raw["legacy_notes"]
+	if !ok {
+		return false, nil
+	}
+	enabled, ok := value.(bool)
+	if !ok {
+		return false, fmt.Errorf("invalid %s: legacy_notes must be a boolean", path)
+	}
+	return enabled, nil
 }
 
 func readGlobalConfigMap() (map[string]any, error) {

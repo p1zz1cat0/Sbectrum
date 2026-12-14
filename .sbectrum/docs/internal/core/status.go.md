@@ -3,6 +3,7 @@ title: "status"
 source_hash: "git:6076effa663f130550004241ac3b7ad38162e6c6"
 overview_updated: "2026-12-03"
 lifecycle: "active"
+old: true
 ---
 
 <!-- sbectrum:overview -->

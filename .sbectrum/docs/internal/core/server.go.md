@@ -3,6 +3,7 @@ title: "server"
 source_hash: "git:896544f8b5094db7e3876f13ba9819839a7fd868"
 overview_updated: "2026-12-03"
 lifecycle: "active"
+old: true
 ---
 
 <!-- sbectrum:overview -->

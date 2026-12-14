@@ -3,6 +3,7 @@ title: "paths"
 source_hash: "git:fdbeece2706372939a7f05fba3598a02b8fed3c2"
 created: "2026-12-04"
 lifecycle: active
+old: true
 ---
 
 <!-- sbectrum:overview -->

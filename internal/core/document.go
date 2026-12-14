@@ -366,21 +366,11 @@ func InferredTitle(sourcePath string) string {
 // never writes a date, so sync stays idempotent. Tests replace it.
 var today = func() string { return time.Now().Format("2006-01-02") }
 
-// A body is split into fixed parts by sentinel comments. Sentinels instead of
-// headings leave every Markdown heading free for the writer.
-const (
-	OverviewSentinel = "<!-- sbectrum:overview -->"
-	NotesSentinel    = "<!-- sbectrum:notes -->"
-)
-
-// docParts are the parts of a file doc; entryParts the parts of each entry
-// kind that has them. Guides keep a free body.
-var (
-	docParts   = []string{"overview", "notes"}
-	entryParts = map[string][]string{
-		"features": {"goal", "progress"},
-	}
-)
+// A file doc body is one free text: the overview. Entry kinds with fixed
+// parts (features) still split by sentinel comments; guides keep a free body.
+var entryParts = map[string][]string{
+	"features": {"goal", "progress"},
+}
 
 // Part is one named part of a body, as `query --json` reports it.
 type Part struct {
@@ -434,20 +424,6 @@ func JoinParts(names, parts []string) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-// DocParts returns the raw overview and notes of a file doc body.
-func DocParts(body string) (overview, notes string, err error) {
-	parts, err := SplitParts(body, docParts)
-	if err != nil {
-		return "", "", err
-	}
-	return parts[0], parts[1], nil
-}
-
-// DocBody renders a file doc body in the sentinel layout.
-func DocBody(overview, notes string) string {
-	return JoinParts(docParts, []string{overview, notes})
-}
-
 // EntryParts names the parts of an entry body; nil for a free body.
 func EntryParts(kind string) []string { return entryParts[kind] }
 
@@ -484,20 +460,23 @@ func namedParts(kind, body string) []Part {
 	return parts
 }
 
-// docText returns the visible overview and notes; a malformed body reads as
-// empty here and is reported by `confirm`.
-func docText(body string) (string, string) {
-	overview, notes, _ := DocParts(body)
-	return visibleText(overview), visibleText(notes)
+// docText returns the visible overview text. In a legacy body it returns only
+// the text between the overview and notes sentinels, so notes do not show as
+// overview.
+func docText(body string) string {
+	if _, rest, ok := strings.Cut(body, Sentinel("overview")); ok {
+		body, _, _ = strings.Cut(rest, Sentinel("notes"))
+	}
+	return visibleText(body)
 }
 
 func visibleText(text string) string {
 	return strings.TrimSpace(htmlComment.ReplaceAllString(text, ""))
 }
 
+// BodyEmpty reads the full body. A legacy doc with only notes is not empty.
 func BodyEmpty(body string) bool {
-	overview, notes := docText(body)
-	return overview == "" && notes == ""
+	return visibleText(body) == ""
 }
 
 func CheckboxProgress(body string) (int, int) {

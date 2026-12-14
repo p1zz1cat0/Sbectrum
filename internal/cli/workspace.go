@@ -70,19 +70,13 @@ func (cmd *SyncCmd) Run(ctx *Context) error {
 	}
 	changed := false
 	for _, move := range report.Moved {
-		fromDoc := relPOSIX(ctx.CWD, root, core.DotDir+"/docs/"+move.From+".md")
-		toDoc := relPOSIX(ctx.CWD, root, core.DotDir+"/docs/"+move.To+".md")
+		fromDoc := relPOSIX(ctx.CWD, root, core.DocRel(move.From))
+		toDoc := relPOSIX(ctx.CWD, root, core.DocRel(move.To))
 		fmt.Fprintf(ctx.Stdout, "moved · %s · %s\n", fromDoc, toDoc)
 		changed = true
 	}
-	for _, path := range report.Orphans {
-		doc := relPOSIX(ctx.CWD, root, core.DotDir+"/docs/"+path+".md")
-		orphan := relPOSIX(ctx.CWD, root, core.DotDir+"/orphans/"+path+".md")
-		fmt.Fprintf(ctx.Stdout, "orphaned · %s · %s\n", doc, orphan)
-		changed = true
-	}
 	for _, path := range report.RemovedEmptyDocs {
-		doc := relPOSIX(ctx.CWD, root, core.DotDir+"/docs/"+path+".md")
+		doc := relPOSIX(ctx.CWD, root, core.DocRel(path))
 		fmt.Fprintf(ctx.Stdout, "removed empty · %s\n", doc)
 		changed = true
 	}
@@ -106,20 +100,28 @@ func (cmd *SyncCmd) Run(ctx *Context) error {
 }
 
 type AffectsCmd struct {
-	Check AffectsCheckCmd `cmd:"" help:"Remind about checked affects that the staged changes touch on one side only."`
+	Check AffectsCheckCmd `cmd:"" help:"Stage the docs of staged sources, then remind about checked affects that the staged changes touch on one side only."`
 	Hook  AffectsHookCmd  `cmd:"" help:"Install the pre-commit hook that runs affects check."`
 }
 type AffectsCheckCmd struct{}
 type AffectsHookCmd struct{}
 
-// Run prints one line for each checked pair with one side staged. It is a
-// reminder: the exit code does not depend on the warnings.
+// Run stages the docs of the staged sources, then prints one line for each
+// checked pair with one side staged. It is a reminder: the exit code does not
+// depend on the warnings.
 func (cmd *AffectsCheckCmd) Run(ctx *Context) error {
 	root, err := core.Locate(ctx.CWD)
 	if err != nil {
 		return err
 	}
 	ctx.Root = root
+	staged, err := core.StagePairedDocs(root)
+	if err != nil {
+		return err
+	}
+	for _, doc := range staged {
+		fmt.Fprintf(ctx.Stdout, "staged · %s\n", relPOSIX(ctx.CWD, root, doc))
+	}
 	warnings, err := core.CheckAffects(root)
 	if err != nil {
 		return err

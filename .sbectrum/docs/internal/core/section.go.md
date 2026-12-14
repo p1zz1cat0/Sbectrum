@@ -3,6 +3,7 @@ title: "section"
 source_hash: "git:bb0fa393103d213466a55a442e86eca53294874c"
 created: "2026-11-27"
 lifecycle: active
+old: true
 ---
 
 <!-- sbectrum:overview -->
