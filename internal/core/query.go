@@ -60,10 +60,13 @@ func ListFiles(root string, filter FileFilter) ([]FileItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	records, err := readConfirmations(root)
+	if err != nil {
+		return nil, err
+	}
 	type activeDoc struct {
-		index      int
-		path       string
-		sourceHash string
+		index int
+		path  string
 	}
 	items := make([]FileItem, 0, len(files))
 	var active []activeDoc
@@ -71,20 +74,10 @@ func ListFiles(root string, filter FileFilter) ([]FileItem, error) {
 	for _, file := range files {
 		item := FileItem{Path: file.Path}
 		if _, ok := docSet[file.Path]; ok {
-			markdown, err := ReadMarkdown(DocPath(root, file.Path))
-			if err != nil {
-				return nil, err
-			}
-			lifecycle := markdown.Meta.Lifecycle
+			lifecycle := "active"
 			item.Lifecycle = &lifecycle
-			if lifecycle == "active" {
-				active = append(active, activeDoc{
-					index:      len(items),
-					path:       file.Path,
-					sourceHash: markdown.Meta.SourceHash,
-				})
-				activePaths = append(activePaths, file.Path)
-			}
+			active = append(active, activeDoc{index: len(items), path: file.Path})
+			activePaths = append(activePaths, file.Path)
 		}
 		items = append(items, item)
 	}
@@ -97,7 +90,7 @@ func ListFiles(root string, filter FileFilter) ([]FileItem, error) {
 			if err != nil {
 				return nil, err
 			}
-			items[entry.index].Stale = entry.sourceHash == "" || entry.sourceHash != hash
+			items[entry.index].Stale = records[entry.path] != hash
 		}
 	}
 	if !filter.StaleOnly {
@@ -105,25 +98,21 @@ func ListFiles(root string, filter FileFilter) ([]FileItem, error) {
 	}
 	result := make([]FileItem, 0)
 	for _, item := range items {
-		if item.Lifecycle != nil && *item.Lifecycle == "active" && item.Stale {
+		if item.Stale {
 			result = append(result, item)
 		}
 	}
 	return result, nil
 }
 
-func ListRegistry(root, kind string, all bool) ([]RegistryItem, error) {
+func ListRegistry(root, kind string) ([]RegistryItem, error) {
 	records, err := Records(root, kind)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]RegistryItem, 0, len(records))
 	for _, record := range records {
-		if !all && record.Lifecycle != "active" {
-			continue
-		}
-		item := registryItem(record)
-		result = append(result, item)
+		result = append(result, registryItem(record))
 	}
 	return result, nil
 }
@@ -161,13 +150,10 @@ func orphanDocs(root string, current map[string]bool) ([]OrphanItem, error) {
 }
 
 type DocQuery struct {
-	Title           string       `json:"title"`
-	Lifecycle       string       `json:"lifecycle"`
-	Created         string       `json:"created,omitempty"`
-	OverviewUpdated string       `json:"overviewUpdated,omitempty"`
-	Stale           bool         `json:"stale"`
-	Overview        string       `json:"overview"`
-	Attachments     []Attachment `json:"attachments"`
+	Title     string `json:"title"`
+	Lifecycle string `json:"lifecycle"`
+	Stale     bool   `json:"stale"`
+	Overview  string `json:"overview"`
 }
 
 // Related lists the entries that cover a file, by title. The reader queries
@@ -204,14 +190,15 @@ func docSourceTarget(target string) (string, bool) {
 	return source, true
 }
 
-func Query(root, target string, all bool) (any, error) {
-	return query(root, target, all, nil)
+func Query(root, target string) (any, error) {
+	return query(root, target, nil, nil)
 }
 
 // QueryBatch reuses reverse affects across queries in one read-only CLI run.
 type QueryBatch struct {
-	root  string
-	cache incomingCache
+	root    string
+	cache   incomingCache
+	records confirmations
 }
 
 // NewQueryBatch creates a query batch for one read-only CLI run.
@@ -220,11 +207,18 @@ func NewQueryBatch(root string) *QueryBatch {
 }
 
 // Query reads one target and reuses the shared reverse affects cache.
-func (b *QueryBatch) Query(target string, all bool) (any, error) {
-	return query(b.root, target, all, &b.cache)
+func (b *QueryBatch) Query(target string) (any, error) {
+	if b.records == nil {
+		records, err := readConfirmations(b.root)
+		if err != nil {
+			return nil, err
+		}
+		b.records = records
+	}
+	return query(b.root, target, &b.cache, b.records)
 }
 
-func query(root, target string, all bool, cache *incomingCache) (any, error) {
+func query(root, target string, cache *incomingCache, records confirmations) (any, error) {
 	if source, ok := docSourceTarget(target); ok {
 		target = source
 	}
@@ -241,7 +235,13 @@ func query(root, target string, all bool, cache *incomingCache) (any, error) {
 		var targetDoc *Markdown
 		if markdown, err := ReadMarkdown(DocPath(root, target)); err == nil {
 			targetDoc = &markdown
-			result.Doc = &DocQuery{Title: markdown.Meta.Title, Lifecycle: markdown.Meta.Lifecycle, Created: markdown.Meta.Created, OverviewUpdated: markdown.Meta.OverviewUpdated, Stale: markdown.Meta.Lifecycle == "active" && markdown.Meta.SourceHash != hash, Overview: docText(markdown.Body), Attachments: markdown.Meta.Attachments}
+			if records == nil {
+				records, err = readConfirmations(root)
+				if err != nil {
+					return nil, err
+				}
+			}
+			result.Doc = &DocQuery{Title: InferredTitle(target), Lifecycle: "active", Stale: records[target] != hash, Overview: docText(markdown.Body)}
 		} else if errors.Is(err, os.ErrNotExist) {
 			result.Hint = "write " + DocRel(target) + ", then run `sbec confirm " + target + "` to create its document"
 		} else {
@@ -256,7 +256,7 @@ func query(root, target string, all bool, cache *incomingCache) (any, error) {
 				return nil, err
 			}
 			for _, record := range records {
-				if !all && record.Lifecycle != "active" || !coversAny(record.Affects, target) {
+				if !coversAny(record.Affects, target) {
 					continue
 				}
 				// A file query gives only the title of a related entry. The
@@ -285,7 +285,7 @@ func query(root, target string, all bool, cache *incomingCache) (any, error) {
 		return nil, err
 	}
 	if kind == "features" {
-		record, err := loadFeature(root, file, all)
+		record, err := loadFeature(root, file)
 		return withReferences(root, record, err)
 	}
 	record, err := loadRecord(root, kind, file)
@@ -320,7 +320,7 @@ type FindHit struct {
 	Lifecycle *string `json:"lifecycle"`
 }
 
-func Find(root, term string, all bool) ([]FindHit, error) {
+func Find(root, term string) ([]FindHit, error) {
 	term = strings.ToLower(term)
 	config, err := LoadConfig(root)
 	if err != nil {
@@ -339,12 +339,7 @@ func Find(root, term string, all bool) ([]FindHit, error) {
 		title := InferredTitle(file.Path)
 		var lifecycle *string
 		if _, ok := docSet[file.Path]; ok {
-			markdown, err := ReadMarkdown(DocPath(root, file.Path))
-			if err != nil {
-				return nil, err
-			}
-			title = markdown.Meta.Title
-			value := markdown.Meta.Lifecycle
+			value := "active"
 			lifecycle = &value
 		}
 		if strings.Contains(strings.ToLower(filepath.Base(file.Path)), term) || strings.Contains(strings.ToLower(title), term) {
@@ -357,9 +352,6 @@ func Find(root, term string, all bool) ([]FindHit, error) {
 			return nil, err
 		}
 		for _, record := range records {
-			if !all && record.Lifecycle != "active" {
-				continue
-			}
 			if strings.Contains(strings.ToLower(record.File), term) || strings.Contains(strings.ToLower(record.Title), term) {
 				value := record.Lifecycle
 				hits = append(hits, FindHit{Kind: strings.TrimSuffix(kind, "s"), Target: record.File, Title: record.Title, Lifecycle: &value})

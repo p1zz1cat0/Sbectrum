@@ -3,3 +3,5 @@
 .sbectrum/config.toml
 .sbectrum/index/
 .sbectrum/feature-state/
+
+.sbectrum/confirmed

@@ -23,7 +23,7 @@ func printQuery(writer io.Writer, cwd, root string, value any) error {
 			fmt.Fprintf(writer, "write %s, then run `sbec confirm %s` to create its document\n", docRel, targetRel)
 		}
 		if result.Doc != nil {
-			state := lifecycleSuffix(result.Doc.Lifecycle)
+			state := ""
 			if result.Doc.Stale {
 				state = " · stale"
 			}
@@ -68,7 +68,7 @@ func printQuery(writer io.Writer, cwd, root string, value any) error {
 		}
 	case core.Record:
 		defer printReferences(writer, result.References)
-		fmt.Fprintf(writer, "%s: %s — %s%s\n", result.Kind, result.File, result.Title, lifecycleSuffix(result.Lifecycle))
+		fmt.Fprintf(writer, "%s: %s — %s\n", result.Kind, result.File, result.Title)
 		if result.Status != "" {
 			fmt.Fprintf(writer, "status: %s%s\n", result.Status, progress(result.Done, result.Total))
 		}

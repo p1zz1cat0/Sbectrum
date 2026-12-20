@@ -1,12 +1,3 @@
----
-title: "wiki"
-overview_updated: "2026-11-03"
-source_hash: "git:0a020d29bb93d97b371227a81bb513ed3ba9256b"
-created: "2026-10-14"
-lifecycle: active
-old: true
----
-
 <!-- sbectrum:overview -->
 
 Wiki 打开给定文件并通过 io.Copy 原样输出，保持 frontmatter、CRLF 与缺少结尾换行的文件字节。仅处理文件与写入错误，不查找工作区，不解析、不登记、不搜索。ArchiveWikiPage 另存一份带日期的页面副本到全局配置目录下的 wiki/，文件名用页面首个一级标题、没有时用源文件名、最长 60 字，副本开头用 HTML 注释记下源文件绝对路径。文件已在归档目录内时直接返回该路径，不重复嵌套。同名同日同内容复用，内容变化加 -2 起的数字后缀，旧页面不删除。归档在 stdout 之后执行，失败只警告，退出码不变。

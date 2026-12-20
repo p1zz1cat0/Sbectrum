@@ -1,12 +1,3 @@
----
-title: "sourcehash"
-overview_updated: "2026-12-04"
-source_hash: "git:9dd05bace145a27cae4507ee22df65600b200a93"
-created: "2026-10-27"
-lifecycle: active
-old: true
----
-
 <!-- sbectrum:overview -->
 
 源码身份查询。`SourceHashes` 一次并发读取 git index（`ls-files -s -z`）与工作树状态（`--no-optional-locks status --porcelain -z`）：未变更的路径直接返回 index 里的 blob id，脏路径与未跟踪路径可由 `Warm` 用单次 `git hash-object --stdin-paths` 批量重算，回退到单文件 `git hash-object`；单文件入口 `SourceHash` 在未设置 Git 环境覆盖时直接调用一次 `git hash-object`；向上扫描未发现有效 `.git` 时跳过子进程、直接回退到内容 sha256。变了什么由 git 回答，hash 只答「现在是什么」，因此一个没变的文件不读正文。

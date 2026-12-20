@@ -39,17 +39,23 @@ sbec query path/to/file.go ...
 
 ## 3. 写文件文档
 
-改完源码后，同步更新 `.sbectrum/docs/<源文件路径>.md`。新建时无需手写 frontmatter，`confirm` 会补全它。正文就是一段自由文本，即 overview，不再有 sentinel 分段：
+改完源码后，检查 `.sbectrum/docs/<源文件路径>.md` 的正文还对不对。文件文档默认是纯 Markdown；仅有 `affects` 时才写 frontmatter。标题和 active lifecycle 由源码路径及文档位置推导。
+
+正文是 **read-when**：一个列表，列出需要读这个文件的理由。别的 agent 只看文件名和这个列表，决定要不要把文件读进上下文；决定要读，它会自己读代码。
 
 ```markdown
-这个文件在模块里的角色，承担了什么，什么时候要看这个文件。
+- <需要阅读这个文件的任务或问题>
+- <另一个独立的触发条件>
 ```
 
-旧的 overview/notes sentinel 文档只有在用户级 config 写 `legacy_notes = true` 时才被 `confirm` 原样保留，否则报错；迁移时删掉两行 sentinel、只留 overview。
+- 每项描述一个独立的阅读理由
+- 从调用者、开发者或排障者的视角描述
+- 使用具体的行为、现象或修改目标
+- 只保留有助于区分相邻文件的信息
+- 实现变化但触发条件不变时直接 confirm
 
-**严禁机械复述代码与堆砌无用决策细节：**
+**其他文档规则：**
 
-- **Overview 写职责和机制，不写函数清单**：禁止逐个点名函数地把源码翻译成自然语言。读代码一眼能看到的一律不写；Overview 做的只有一件事，如果一个新来的面对一堆文件名根本一个样的文件，能不能靠它筛选出对的那个。
 - **`affects` 只记强绑定**：只有两端必须同步改（如协议两端、解析器与对应生成器）才在 frontmatter 写 `affects` 带上 `why` 就会在只改一端就提交的时候提醒你。
   ```yaml
   affects:
@@ -72,9 +78,9 @@ sbec confirm path/to/file.go
 sbec confirm --changed              # 批量确认 git 工作区与暂存区里改过的文档
 ```
 
-- 文档标了 `stale` 但核实后内容仍然准确，直接 `sbec confirm` 刷新即可，不必硬改文字。
-- 只改元数据（`--title`、`--lifecycle`、`--status`、`--link`、`--unlink`）用 `sbec edit <target>...`；改了正文必须跑 `sbec confirm`。
-- 源文件改名或删除后跑 `sbec sync` 迁移文档、清理空文档并删除孤儿文档（git 能找回的才删），这些文档改动会自动暂存。
+- 文档标了 `stale` 但核实后内容仍然准确，直接 `sbec confirm` 刷新本地 `.sbectrum/confirmed` 即可。这个文件不进 Git，可复制到另一台机器；缺少确认记录时视为 stale。
+- 文件文档退役用 `sbec edit <target> --lifecycle superseded` 或 `archived`；正文字段和 affects 直接编辑 Markdown，再运行 `confirm`。feature/guide 等记录的属性走 `sbec edit`。
+- 源文件改名或删除后跑 `sbec sync` 迁移文档、清理空文档并删除孤儿文档（git 能找回的才删），这些移动和删除会自动暂存。旧版 frontmatter 的一次性转换独立于 `sync` 与 `confirm`。转换后先单独提交文档，再恢复 `confirm --changed` 工作流。
 
 ## 相关技能与参考
 

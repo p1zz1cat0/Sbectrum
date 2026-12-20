@@ -17,7 +17,7 @@ func Status(root string) (RepoStatus, error) {
 		return status, err
 	}
 	status.HealthReport = health
-	features, err := ListRegistry(root, "features", false)
+	features, err := ListRegistry(root, "features")
 	if err != nil {
 		return status, err
 	}

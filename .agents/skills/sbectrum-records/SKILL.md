@@ -20,7 +20,7 @@ sbec confirm <file>… | --changed
 ```
 
 - 支持 `--body` 从 stdin 写入初始正文并自动完成校验确认。
-- 正文中提到其他条目状态时用 `[[feature:0009]]`（歧义时写 `guides/0001-x.md`）。过时条目用 `sbec edit <ref> --lifecycle superseded`（或 `archived`）退役。
+- 正文中提到其他条目状态时用 `[[feature:0009]]`（歧义时写 `guides/0001-x.md`）。过时条目用 `sbec edit <ref> --lifecycle superseded`（或 `archived`）退役，它会立刻移出仓库到 `~/.sbectrum/archive/`；feature 标 `done` 时它的 handoff 也会移走。查归档用 `sbec find <词> --all`。
 
 ## feature（`.sbectrum/features/NNNN-slug/`）
 
@@ -48,7 +48,7 @@ sbec confirm <file>… | --changed
 
 ### `handoffs/*.md`
 - 这也只是一个普通的 handoff 文档。
-- `sbec new handoff` 会新建当前 active 快照并自动将上一份标为 `superseded`。
+- `sbec new handoff` 会新建当前 active 快照，并把上一份标为 `superseded` 移出仓库。
 
 ### Feature 收尾（标 `done` 之前）
 把 `README.md` 里的知识沉淀到长期入口，避免锁死在历史目录里：

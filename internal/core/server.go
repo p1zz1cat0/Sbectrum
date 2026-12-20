@@ -28,7 +28,7 @@ func Handler(root string) http.Handler {
 			case "files":
 				value, err = ListFiles(root, FileFilter{})
 			case "features", "guides":
-				value, err = ListRegistry(root, kind, r.URL.Query().Has("all"))
+				value, err = ListRegistry(root, kind)
 			case "orphans":
 				value, err = ListOrphans(root)
 			}
@@ -39,13 +39,13 @@ func Handler(root string) http.Handler {
 		})
 	}
 	mux.HandleFunc("/api/query/", func(w http.ResponseWriter, r *http.Request) {
-		value, err := Query(root, strings.TrimPrefix(r.URL.Path, "/api/query/"), r.URL.Query().Has("all"))
+		value, err := Query(root, strings.TrimPrefix(r.URL.Path, "/api/query/"))
 		writeHTTPJSON(w, value, err)
 	})
 	for _, prefix := range []string{"doc", "feature", "guide"} {
 		prefix := prefix
 		mux.HandleFunc("/"+prefix+"/", func(w http.ResponseWriter, r *http.Request) {
-			value, err := Query(root, strings.TrimPrefix(r.URL.Path, "/"+prefix+"/"), r.URL.Query().Has("all"))
+			value, err := Query(root, strings.TrimPrefix(r.URL.Path, "/"+prefix+"/"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return

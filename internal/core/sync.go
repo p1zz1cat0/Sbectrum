@@ -34,7 +34,28 @@ type SyncReport struct {
 }
 
 func Sync(root string) (SyncReport, error) {
+	report, err := syncDocuments(root)
+	if err != nil {
+		return report, err
+	}
+	report.Index, err = updateIndexOnSync(root)
+	if err != nil {
+		report.Warnings = append(report.Warnings, "index update: "+err.Error())
+	}
+	return report, nil
+}
+
+func syncDocuments(root string) (SyncReport, error) {
 	report := SyncReport{Moved: []Move{}, RemovedOrphans: []string{}, RemovedEmptyDocs: []string{}, NewFiles: []string{}, StaleDocs: []string{}, BrokenLinks: []BrokenLink{}, Warnings: []string{}}
+	release, err := lockConfirmed(root)
+	if err != nil {
+		return report, err
+	}
+	defer release()
+	records, err := readConfirmations(root)
+	if err != nil {
+		return report, err
+	}
 	config, err := LoadConfig(root)
 	if err != nil {
 		return report, err
@@ -59,11 +80,32 @@ func Sync(root string) (SyncReport, error) {
 	for _, source := range kept {
 		report.Warnings = append(report.Warnings, "orphan doc kept, git cannot restore its changes: "+DocRel(source))
 	}
+	// Move retired registry records before checking links.
+	_, warnings, err := archiveRetired(root)
+	if err != nil {
+		return report, err
+	}
+	report.Warnings = append(report.Warnings, warnings...)
+	for _, move := range report.Moved {
+		delete(records, move.To)
+		if hash := records[move.From]; hash != "" {
+			records[move.To] = hash
+		}
+		delete(records, move.From)
+	}
 	docSet, keptDocs, removedEmpty, err := collectSyncedDocs(root)
 	if err != nil {
 		return report, err
 	}
 	report.RemovedEmptyDocs = removedEmpty
+	for source := range records {
+		if !docSet[source] {
+			delete(records, source)
+		}
+	}
+	if err := records.save(root); err != nil {
+		return report, err
+	}
 	docRels := make([]string, 0, len(report.RemovedOrphans)+len(removedEmpty)+2*len(report.Moved))
 	for _, source := range report.RemovedOrphans {
 		docRels = append(docRels, DocRel(source))
@@ -77,7 +119,7 @@ func Sync(root string) (SyncReport, error) {
 	if _, err := stageChanged(root, docRels); err != nil {
 		report.Warnings = append(report.Warnings, "git add: "+err.Error())
 	}
-	if report.StaleDocs, err = collectStaleDocs(root, keptDocs, current); err != nil {
+	if report.StaleDocs, err = collectStaleDocs(root, records, keptDocs, current); err != nil {
 		return report, err
 	}
 	for path := range current {
@@ -97,10 +139,6 @@ func Sync(root string) (SyncReport, error) {
 	sort.Strings(report.RemovedEmptyDocs)
 	sort.Strings(report.NewFiles)
 	sort.Strings(report.StaleDocs)
-	report.Index, err = updateIndexOnSync(root)
-	if err != nil {
-		report.Warnings = append(report.Warnings, "index update: "+err.Error())
-	}
 	return report, nil
 }
 
@@ -235,7 +273,7 @@ func collectSyncedDocs(root string) (map[string]bool, []syncedDoc, []string, err
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if BodyEmpty(markdown.Body) {
+		if BodyEmpty(markdown.Body) && strings.TrimSpace(markdown.YAML) == "" {
 			if err := os.Remove(docPath); err != nil {
 				return nil, nil, nil, err
 			}
@@ -245,24 +283,21 @@ func collectSyncedDocs(root string) (map[string]bool, []syncedDoc, []string, err
 		}
 		docSet[source] = true
 		kept = append(kept, syncedDoc{
-			doc:         doc,
-			source:      source,
-			lifecycle:   markdown.Meta.Lifecycle,
-			sourceHash:  markdown.Meta.SourceHash,
-			attachments: markdown.Meta.Attachments,
-			affects:     markdown.Meta.Affects,
+			doc:     doc,
+			source:  source,
+			affects: markdown.Meta.Affects,
 		})
 	}
 	return docSet, kept, removedEmpty, nil
 }
 
 // collectStaleDocs skips a kept orphan doc, because its source is gone.
-func collectStaleDocs(root string, kept []syncedDoc, current map[string]bool) ([]string, error) {
+func collectStaleDocs(root string, records confirmations, kept []syncedDoc, current map[string]bool) ([]string, error) {
 	stale := []string{}
 	var active []syncedDoc
 	var activePaths []string
 	for _, item := range kept {
-		if item.lifecycle == "active" && current[item.source] {
+		if current[item.source] {
 			active = append(active, item)
 			activePaths = append(activePaths, item.source)
 		}
@@ -277,7 +312,7 @@ func collectStaleDocs(root string, kept []syncedDoc, current map[string]bool) ([
 		if err != nil {
 			return nil, err
 		}
-		if item.sourceHash == "" || item.sourceHash != hash {
+		if records[item.source] != hash {
 			stale = append(stale, item.source)
 		}
 	}
@@ -306,23 +341,15 @@ func removeEmptyParents(path, stop string) {
 }
 
 type syncedDoc struct {
-	doc         string
-	source      string
-	lifecycle   string
-	sourceHash  string
-	attachments []Attachment
-	affects     []string
+	doc     string
+	source  string
+	affects []string
 }
 
 func brokenLinks(root string, docs []syncedDoc) ([]BrokenLink, error) {
 	var result []BrokenLink
 	for _, item := range docs {
 		docRel := filepath.ToSlash(filepath.Join(DotDir, "docs", item.doc))
-		for _, attachment := range item.attachments {
-			if attachment.Path != "" && !validTarget(root, attachment.Path) {
-				result = append(result, BrokenLink{Doc: docRel, Target: attachment.Path})
-			}
-		}
 		for _, target := range item.affects {
 			if !validTarget(root, target) {
 				result = append(result, BrokenLink{Doc: docRel, Target: target})
@@ -376,9 +403,10 @@ func worktreeRenames(root string) []Move {
 	if _, err := git(root, nil, "rev-parse", "--verify", "HEAD"); err != nil {
 		return nil
 	}
+	staged := indexRenames(root, nil)
 	indexOutput, err := git(root, nil, "rev-parse", "--git-path", "index")
 	if err != nil {
-		return nil
+		return staged
 	}
 	index := strings.TrimSpace(string(indexOutput))
 	if !filepath.IsAbs(index) {
@@ -386,29 +414,48 @@ func worktreeRenames(root string) []Move {
 	}
 	temp, err := os.CreateTemp("", "sbectrum-index-*")
 	if err != nil {
-		return nil
+		return staged
 	}
 	temp.Close()
 	defer os.Remove(temp.Name())
 	source, err := os.Open(index)
 	if err != nil {
-		return nil
+		return staged
 	}
 	target, err := os.OpenFile(temp.Name(), os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		source.Close()
-		return nil
+		return staged
 	}
 	_, copyErr := io.Copy(target, source)
 	source.Close()
 	target.Close()
 	if copyErr != nil {
-		return nil
+		return staged
 	}
 	env := []string{"GIT_INDEX_FILE=" + temp.Name()}
 	if _, err := git(root, env, "add", "-A", "--ignore-errors"); err != nil {
-		return nil
+		return staged
 	}
+	// The staged rename can survive a working-tree change that makes the
+	// files too different for Git to detect a rename in the temporary index.
+	moves := indexRenames(root, env)
+	seen := map[string]bool{}
+	for _, move := range moves {
+		seen[move.From] = true
+	}
+	for _, move := range staged {
+		if seen[move.From] {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(move.To))); err == nil && info.Mode().IsRegular() {
+			moves = append(moves, move)
+		}
+	}
+	return moves
+}
+
+func indexRenames(root string, env []string) []Move {
 	output, err := git(root, env, "diff", "--cached", "-M", "--name-status", "-z", "--diff-filter=R", "HEAD")
 	if err != nil {
 		return nil

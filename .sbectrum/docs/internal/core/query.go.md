@@ -1,8 +1,3 @@
----
-title: "query"
-source_hash: "git:ac23e44f71dcedbf6f1cdfcd043b0cc84ecfaae7"
-overview_updated: "2026-12-14"
-lifecycle: "active"
----
-
-Builds file, feature, guide and orphan read models; an orphan is a doc under `.sbectrum/docs/` whose source is not in the scan. Source queries accept source paths or `.sbectrum/docs/<source>.md`, compute documented freshness from git blob ids (content sha256 outside git) and list active covering guides and features by title only; a file query does not include their bodies. It also returns affects, source sections, and current feature references in displayed text. Direct feature queries return SPEC, README and selected handoffs; --all selects history, and explicit README/handoff paths can be queried independently. Registry listing retains lifecycle filtering, logical feature identities and checkbox progress projections; find searches names and titles without reading source bodies or computing hashes. Historical handoffs contribute references only with --all; source text remains unchanged.
+- 修改 list、query 与 find 的文件文档存在性、标题推导或 stale 计算，或排查读命令的源码哈希成本。
+- 修改孤儿文档查找、文件路径映射、批量 query 缓存、源码 sections、affects 与关联 feature/guide 的展示。
+- 修改 registry 条目列表、逻辑 feature 身份、README/handoff 单独查询、正文内的引用或进度投影。

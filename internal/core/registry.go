@@ -108,7 +108,7 @@ func Records(root, kind string) ([]Record, error) {
 	result := make([]Record, 0, len(files))
 	for _, file := range files {
 		if kind == "features" {
-			record, err := loadFeature(root, file, false)
+			record, err := loadFeature(root, file)
 			if err != nil {
 				return nil, err
 			}
@@ -294,7 +294,7 @@ func ResolveRecord(root, ref string) (string, string, error) {
 
 func loadRecord(root, kind, file string) (Record, error) {
 	if kind == "features" {
-		return loadFeature(root, file, false)
+		return loadFeature(root, file)
 	}
 	markdown, err := ReadMarkdown(filepath.Join(root, DotDir, kind, filepath.FromSlash(file)))
 	if err != nil {
@@ -322,6 +322,18 @@ func EditTarget(root, target string, edit Edit) (any, error) {
 	if err := ValidateSourcePath(root, target); err == nil {
 		return editDocTarget(root, target, edit)
 	}
+	result, err := editTarget(root, target, edit)
+	if err != nil || !retired(edit.Lifecycle) && edit.Status != "done" {
+		return result, err
+	}
+	// The result is read before the edited record leaves the repository.
+	if _, _, err := archiveRetired(root); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func editTarget(root, target string, edit Edit) (any, error) {
 	if relative, child, ok := featureChild(root, target); ok {
 		return editFeatureChild(root, target, relative, child, edit)
 	}
@@ -329,28 +341,42 @@ func EditTarget(root, target string, edit Edit) (any, error) {
 }
 
 func editDocTarget(root, target string, edit Edit) (any, error) {
-	if edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 {
-		return nil, fmt.Errorf("docs only support --title and --lifecycle")
+	if edit.Title != nil || edit.Status != "" || len(edit.Link) > 0 || len(edit.Unlink) > 0 || edit.Target != nil || !retired(edit.Lifecycle) {
+		return nil, fmt.Errorf("file docs only support --lifecycle superseded or archived; edit affects directly")
+	}
+	release, err := lockConfirmed(root)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	records, err := readConfirmations(root)
+	if err != nil {
+		return nil, err
 	}
 	path := DocPath(root, target)
 	markdown, err := ReadMarkdown(path)
 	if err != nil {
 		return nil, err
 	}
-	if edit.Title != nil {
-		markdown.YAML = updateScalar(markdown.YAML, "title", *edit.Title)
-	}
-	if edit.Lifecycle != "" {
-		if !lifecycles[edit.Lifecycle] {
-			return nil, fmt.Errorf("unknown lifecycle %q", edit.Lifecycle)
-		}
-		markdown.YAML = updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle)
-	}
-	if err := writeAtomic(path, []byte(renderMarkdown(markdown.YAML, markdown.Body))); err != nil {
+	// The archive retains the retirement reason. The live document has no lifecycle field.
+	contents := renderMarkdown(updateScalar(markdown.YAML, "lifecycle", edit.Lifecycle), markdown.Body)
+	dir, err := archiveDir(root, true)
+	if err != nil {
 		return nil, err
 	}
-	updated, _ := ReadMarkdown(path)
-	return map[string]any{"kind": "doc", "path": target, "title": updated.Meta.Title, "lifecycle": updated.Meta.Lifecycle}, nil
+	archived := filepath.Join(dir, "docs", filepath.FromSlash(target)+".md")
+	if err := archiveFile(path, archived, []byte(contents)); err != nil {
+		return nil, err
+	}
+	delete(records, target)
+	if err := records.save(root); err != nil {
+		return nil, err
+	}
+	removeEmptyParents(filepath.Dir(path), filepath.Join(root, DotDir, "docs"))
+	if _, err := stageChanged(root, []string{DocRel(target)}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"kind": "doc", "path": target, "title": InferredTitle(target), "lifecycle": edit.Lifecycle}, nil
 }
 
 func editFeatureChild(root, target, relative, child string, edit Edit) (any, error) {
@@ -379,7 +405,7 @@ func editFeatureChild(root, target, relative, child string, edit Edit) (any, err
 
 func ensureNoOtherActiveHandoff(root, relative string) error {
 	dir := strings.Split(strings.TrimPrefix(relative, DotDir+"/features/"), "/")[0]
-	record, err := loadFeature(root, dir+".md", true)
+	record, err := loadFeature(root, dir+".md")
 	if err != nil {
 		return err
 	}

@@ -20,15 +20,13 @@ type Attachment struct {
 }
 
 type Metadata struct {
-	Title           string
-	Lifecycle       string
-	SourceHash      string
-	Created         string
-	Updated         string
-	OverviewUpdated string
-	Status          string
-	Affects         []string
-	Attachments     []Attachment
+	Title       string
+	Lifecycle   string
+	Created     string
+	Updated     string
+	Status      string
+	Affects     []string
+	Attachments []Attachment
 	// DocAffects is the affects list with the why of each item. Affects has
 	// only the paths.
 	DocAffects []Affect
@@ -38,6 +36,11 @@ type Markdown struct {
 	YAML string
 	Body string
 	Meta Metadata
+	raw  string
+}
+
+func (markdown Markdown) hasFrontmatter() bool {
+	return strings.HasPrefix(markdown.raw, "---\n") || strings.HasPrefix(markdown.raw, "---\r\n")
 }
 
 func ReadMarkdown(path string) (Markdown, error) {
@@ -45,7 +48,8 @@ func ReadMarkdown(path string) (Markdown, error) {
 	if err != nil {
 		return Markdown{}, err
 	}
-	yaml, body, ok := splitFrontmatter(string(data))
+	raw := string(data)
+	yaml, body, ok := splitFrontmatter(raw)
 	if !ok {
 		return Markdown{}, fmt.Errorf("cannot save %s: its YAML frontmatter is invalid", path)
 	}
@@ -56,19 +60,17 @@ func ReadMarkdown(path string) (Markdown, error) {
 	if err != nil {
 		return Markdown{}, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	return Markdown{YAML: yaml, Body: body, Meta: meta}, nil
+	return Markdown{YAML: yaml, Body: body, Meta: meta, raw: raw}, nil
 }
 
 var ownedFrontmatterKeys = map[string]uint16{
-	"title":            1 << 0,
-	"lifecycle":        1 << 1,
-	"source_hash":      1 << 2,
-	"created":          1 << 3,
-	"updated":          1 << 4,
-	"overview_updated": 1 << 5,
-	"status":           1 << 6,
-	"affects":          1 << 8,
-	"attachments":      1 << 9,
+	"title":       1 << 0,
+	"lifecycle":   1 << 1,
+	"created":     1 << 2,
+	"updated":     1 << 3,
+	"status":      1 << 4,
+	"affects":     1 << 5,
+	"attachments": 1 << 6,
 }
 
 func validateFrontmatter(yaml string) error {
@@ -195,14 +197,10 @@ func applyScalarField(meta *Metadata, key, value string) {
 		if value != "" {
 			meta.Lifecycle = scalar(value)
 		}
-	case "source_hash":
-		meta.SourceHash = scalar(value)
 	case "created":
 		meta.Created = scalar(value)
 	case "updated":
 		meta.Updated = scalar(value)
-	case "overview_updated":
-		meta.OverviewUpdated = scalar(value)
 	case "status":
 		if value != "" {
 			meta.Status = scalar(value)

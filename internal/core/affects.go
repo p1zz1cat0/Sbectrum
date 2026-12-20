@@ -185,9 +185,6 @@ func readDocAffects(path string, buf []byte) ([]Affect, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	if meta.Lifecycle != "active" || len(meta.DocAffects) == 0 {
-		return nil, nil
-	}
 	return meta.DocAffects, nil
 }
 
@@ -301,9 +298,7 @@ func buildIncomingIndex(root, cachedSource string, cachedDoc *Markdown) (map[str
 		from := strings.TrimSuffix(doc, ".md")
 		var affects []Affect
 		if from == cachedSource && cachedDoc != nil {
-			if cachedDoc.Meta.Lifecycle == "active" {
-				affects = cachedDoc.Meta.DocAffects
-			}
+			affects = cachedDoc.Meta.DocAffects
 		} else {
 			affects, err = readDocAffects(filepath.Join(docsRoot, filepath.FromSlash(doc)), buf)
 			if err != nil {
@@ -325,7 +320,7 @@ func buildIncomingIndex(root, cachedSource string, cachedDoc *Markdown) (map[str
 func fileAffectsFor(root, source string, targetDoc *Markdown, cache *incomingCache) ([]FileAffect, error) {
 	result := []FileAffect{}
 	var incoming []FileAffect
-	if targetDoc != nil && targetDoc.Meta.Lifecycle == "active" {
+	if targetDoc != nil {
 		for _, affect := range targetDoc.Meta.DocAffects {
 			result = append(result, FileAffect{Path: affect.Path, Why: affect.Why})
 			if affect.Path == source {

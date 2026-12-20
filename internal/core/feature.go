@@ -86,7 +86,7 @@ func featureRelative(file, name string) string {
 	return DotDir + "/features/" + strings.TrimSuffix(file, ".md") + "/" + name
 }
 
-func loadFeature(root, file string, all bool) (Record, error) {
+func loadFeature(root, file string) (Record, error) {
 	path := recordPath(root, "features", file)
 	markdown, err := ReadMarkdown(path)
 	if err != nil {
@@ -122,9 +122,7 @@ func loadFeature(root, file string, all bool) (Record, error) {
 		if handoff.Meta.Lifecycle == "active" {
 			active++
 		}
-		if all || handoff.Meta.Lifecycle == "active" {
-			content.Handoffs = append(content.Handoffs, FeatureHandoff{FeatureDocument: FeatureDocument{Path: relative, Text: strings.TrimSpace(handoff.Body)}, Title: handoff.Meta.Title, Lifecycle: handoff.Meta.Lifecycle, Created: handoff.Meta.Created})
-		}
+		content.Handoffs = append(content.Handoffs, FeatureHandoff{FeatureDocument: FeatureDocument{Path: relative, Text: strings.TrimSpace(handoff.Body)}, Title: handoff.Meta.Title, Lifecycle: handoff.Meta.Lifecycle, Created: handoff.Meta.Created})
 	}
 	if active > 1 {
 		return record, fmt.Errorf("feature %s has multiple active handoffs; supersede older snapshots", file)
@@ -186,12 +184,15 @@ func NewHandoffBody(root, ref, title, text string) (FeatureHandoff, error) {
 	if kind != "features" || strings.TrimSpace(title) == "" {
 		return FeatureHandoff{}, fmt.Errorf("handoff needs a feature and a nonempty title")
 	}
-	record, err := loadFeature(root, file, true)
+	record, err := loadFeature(root, file)
 	if err != nil {
 		return FeatureHandoff{}, err
 	}
 	if record.Feature == nil {
 		return FeatureHandoff{}, fmt.Errorf("migrate legacy feature %s first", file)
+	}
+	if record.Status == "done" {
+		return FeatureHandoff{}, fmt.Errorf("feature %s is done; its handoffs go to the archive", file)
 	}
 	next := 1
 	for _, handoff := range record.Feature.Handoffs {
@@ -249,6 +250,9 @@ func NewHandoffBody(root, ref, title, text string) (FeatureHandoff, error) {
 	}
 	if _, err := Confirm(root, root, []string{relative}); err != nil {
 		return FeatureHandoff{}, restore(errors.Join(err, os.Remove(path)))
+	}
+	if _, _, err := archiveRetired(root); err != nil {
+		return FeatureHandoff{}, err
 	}
 	return FeatureHandoff{FeatureDocument: FeatureDocument{Path: relative}, Title: title, Lifecycle: "active", Created: created}, nil
 }

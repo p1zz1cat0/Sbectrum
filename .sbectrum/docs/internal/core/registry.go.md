@@ -1,13 +1,3 @@
----
-title: "registry"
-source_hash: "git:b490f5a4bd5ea10c15e51575bb04a2509a908a9e"
-overview_updated: "2026-12-07"
-lifecycle: "active"
-old: true
----
-
-<!-- sbectrum:overview -->
-
-Defines feature and guide registry identities, frontmatter conversion, creation, reference resolution and property edits. Records rejects retired registry kinds, while their historical files remain untouched. Feature directory enumeration and loading delegate to feature.go; feature metadata mutations target SPEC while its logical .md identity remains compatible. New features create SPEC and README and refuse an existing unregistered destination directory with a repo-relative error; handoff child edits only change lifecycle and reject activation when another snapshot is active. Records excludes README and handoff children, so list, find, sync and related queries share one feature identity. During sync, each registry list is scanned once for all renames. Updated affects lists stay sorted and unique. Existing Markdown surgery preserves unknown frontmatter and unrelated body text. NewRecordBody confirms new guides and feature SPEC and README files, including empty skeletons. If confirmation fails, it removes the files from that creation. EditTarget accepts source paths, `.sbectrum/docs/<source>.md`, or registry refs, changes metadata and preserves source_hash. Record adds current references to its read model without changing stored metadata or list/find behavior.
-
-<!-- sbectrum:notes -->
+- 修改 feature 与 guide 的 registry 身份、引用解析、创建、属性编辑、affects 与日期。
+- 调整文件文档的退役命令，以及 feature done、handoff lifecycle 的归档触发。
+- 排查新建条目的确认失败清理、feature 子文件逻辑路径、记录元数据更新或重命名跟随。

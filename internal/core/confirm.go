@@ -27,8 +27,8 @@ func (problems ConfirmProblems) Error() string {
 
 // Confirm asserts that documents are true for the source as it is now —
 // after someone edited them directly, or reread them unchanged. It validates
-// them, normalizes their frontmatter, refreshes source_hash for an active file
-// doc and records the dates. Paths are .sbectrum files, or source paths for
+// them, records the source identity of each file doc and normalizes registry
+// metadata. Paths are .sbectrum files, or source paths for
 // their file docs. All files are checked before any is written.
 func Confirm(root, cwd string, paths []string) ([]ConfirmResult, error) {
 	type pending struct {
@@ -38,20 +38,45 @@ func Confirm(root, cwd string, paths []string) ([]ConfirmResult, error) {
 	}
 	var problems ConfirmProblems
 	var batch []pending
+	var records confirmations
 	for _, path := range paths {
 		rel, err := workspacePath(root, cwd, path)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", path, err))
 			continue
 		}
-		kind, contents, err := confirmFile(root, rel)
+		source, isDoc := docSourceTarget(rel)
+		if isDoc && records == nil {
+			release, err := lockConfirmed(root)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+			records, err = readConfirmations(root)
+			if err != nil {
+				return nil, err
+			}
+		}
+		file := filepath.Join(root, filepath.FromSlash(rel))
+		markdown, err := readConfirmableFile(file)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
 			continue
 		}
-		file := filepath.Join(root, filepath.FromSlash(rel))
-		existing, _ := os.ReadFile(file)
-		batch = append(batch, pending{ConfirmResult{Path: rel, Kind: kind, Rewritten: string(existing) != contents}, file, contents})
+		kind, contents, err := confirmFile(root, rel, markdown)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+			continue
+		}
+		if isDoc {
+			hash, err := SourceHash(root, source)
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+				continue
+			}
+			records[source] = hash
+		}
+		batch = append(batch, pending{ConfirmResult{Path: rel, Kind: kind, Rewritten: markdown.raw != contents}, file, contents})
 	}
 	if len(problems) > 0 {
 		return nil, problems
@@ -64,6 +89,11 @@ func Confirm(root, cwd string, paths []string) ([]ConfirmResult, error) {
 			}
 		}
 		results = append(results, item.result)
+	}
+	if records != nil {
+		if err := records.save(root); err != nil {
+			return nil, err
+		}
 	}
 	return results, nil
 }
@@ -145,13 +175,22 @@ func ChangedDocs(root string) ([]string, error) {
 		rest = after
 		if len(entry) >= 4 {
 			code, path := entry[:2], entry[3:]
-			// Skip the original path that follows a rename or copy record.
+			// A rename record has the old path after the destination.
+			var original string
 			if strings.ContainsAny(code, "RC") && hasNull {
-				_, rest, hasNull = strings.Cut(rest, "\x00")
+				original, rest, hasNull = strings.Cut(rest, "\x00")
+				if !strings.Contains(code, "R") {
+					original = ""
+				}
 			}
 			if prefix != "" {
 				var ok bool
 				path, ok = strings.CutPrefix(path, prefix)
+				if originalPath, inWorkspace := strings.CutPrefix(original, prefix); inWorkspace {
+					original = originalPath
+				} else {
+					original = ""
+				}
 				if !ok {
 					if !hasNull {
 						break
@@ -161,7 +200,7 @@ func ChangedDocs(root string) ([]string, error) {
 			}
 			deleted := code == "!!" || code[1] == 'D' || (code[0] == 'D' && code[1] == ' ')
 			if !deleted && isConfirmableDoc(path) && !seen[path] {
-				if info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(path))); statErr == nil && !info.IsDir() {
+				if info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(path))); statErr == nil && !info.IsDir() && !unchangedRename(root, original, path) {
 					seen[path] = true
 					paths = append(paths, path)
 				}
@@ -173,6 +212,20 @@ func ChangedDocs(root string) ([]string, error) {
 	}
 	sort.Strings(paths)
 	return paths, nil
+}
+
+// unchangedRename skips a document whose path changed but whose content is
+// still the same. Moving a stale document does not confirm it.
+func unchangedRename(root, original, target string) bool {
+	if original == "" {
+		return false
+	}
+	previous, err := git(root, nil, "show", "HEAD:./"+original)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(target)))
+	return err == nil && string(data) == string(previous)
 }
 
 func isConfirmableDoc(rel string) bool {
@@ -203,19 +256,26 @@ func isConfirmableDoc(rel string) bool {
 	}
 }
 
-func confirmFile(root, rel string) (string, string, error) {
+func readConfirmableFile(file string) (Markdown, error) {
+	if !strings.HasSuffix(file, ".md") {
+		return Markdown{}, fmt.Errorf("not a Markdown document")
+	}
+	markdown, err := ReadMarkdown(file)
+	if os.IsNotExist(err) {
+		return Markdown{}, fmt.Errorf("file not found")
+	}
+	return markdown, err
+}
+
+func confirmFile(root, rel string, markdown Markdown) (string, string, error) {
 	inner := strings.TrimPrefix(rel, DotDir+"/")
 	kind, name, _ := strings.Cut(inner, "/")
-	if !strings.HasSuffix(name, ".md") {
-		return "", "", fmt.Errorf("not a Markdown document")
-	}
-	file := filepath.Join(root, filepath.FromSlash(rel))
-	markdown, err := ReadMarkdown(file)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", "", fmt.Errorf("file not found")
+	if kind == "docs" {
+		source := strings.TrimSuffix(name, ".md")
+		if err := confirmDoc(root, source, markdown); err != nil {
+			return "", "", err
 		}
-		return "", "", err
+		return "doc", markdown.raw, nil
 	}
 	previous, inHead := headVersion(root, rel)
 	if kind == "features" && strings.Contains(name, "/") {
@@ -260,14 +320,11 @@ func confirmFile(root, rel string) (string, string, error) {
 			if err != nil {
 				return "", "", err
 			}
-			yaml = recordDates(yaml, inHead, strings.TrimSpace(markdown.Body) != strings.TrimSpace(previous.Body), "updated")
+			yaml = recordDates(yaml, inHead, strings.TrimSpace(markdown.Body) != strings.TrimSpace(previous.Body))
 			return "handoff", renderMarkdown(yaml, markdown.Body), nil
 		}
 	}
 	switch {
-	case kind == "docs":
-		contents, err := confirmDoc(root, strings.TrimSuffix(name, ".md"), markdown, previous, inHead)
-		return "doc", contents, err
 	case contains(entryKinds, kind) && !strings.Contains(name, "/"):
 		contents, err := confirmEntry(root, kind, markdown, previous, inHead)
 		return strings.TrimSuffix(kind, "s"), contents, err
@@ -275,46 +332,41 @@ func confirmFile(root, rel string) (string, string, error) {
 	return "", "", fmt.Errorf("confirm handles file docs, features and guides")
 }
 
-func confirmDoc(root, source string, markdown Markdown, previous Markdown, inHead bool) (string, error) {
+func confirmDoc(root, source string, markdown Markdown) error {
 	if err := ValidateSourcePath(root, source); err != nil {
-		return "", err
+		return err
 	}
-	yaml, err := checkCommon(markdown)
-	if err != nil {
-		return "", err
+	if markdown.hasFrontmatter() {
+		for _, line := range yamlLines(markdown.YAML) {
+			if !indented(line) && strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "#") {
+				key, _, _ := strings.Cut(line, ":")
+				if strings.TrimSpace(key) != "affects" {
+					return fmt.Errorf("file doc frontmatter only supports affects")
+				}
+			}
+		}
+		if len(markdown.Meta.DocAffects) == 0 {
+			return fmt.Errorf("remove frontmatter when the document has no affects")
+		}
 	}
 	if err := checkDocAffects(root, source, markdown.Meta.DocAffects); err != nil {
-		return "", err
+		return err
 	}
-	body := strings.TrimSpace(markdown.Body)
-	if strings.Contains(body, Sentinel("overview")) || strings.Contains(body, Sentinel("notes")) {
+	if strings.Contains(markdown.Body, Sentinel("overview")) || strings.Contains(markdown.Body, Sentinel("notes")) {
 		legacy, err := legacyNotes()
 		if err != nil {
-			return "", err
+			return err
 		}
 		if !legacy {
-			return "", fmt.Errorf("the body contains %s / %s sentinels; remove them, or set legacy_notes = true in ~/.sbectrum/config.toml to keep the legacy format", Sentinel("overview"), Sentinel("notes"))
+			return fmt.Errorf("the body contains %s / %s sentinels; remove them, or set legacy_notes = true in ~/.sbectrum/config.toml to keep the legacy format", Sentinel("overview"), Sentinel("notes"))
 		}
-		// Legacy mode keeps the body as written, notes included, so an old
-		// doc stays confirmable while it migrates to one free text.
 	}
-	if !hasKey(yaml, "title") {
-		yaml = updateScalar(yaml, "title", InferredTitle(source))
+	if _, problems, err := SourceSections(root, source); err != nil {
+		return err
+	} else if len(problems) > 0 {
+		return fmt.Errorf("source %s: %s", source, strings.Join(problems, "; "))
 	}
-	yaml = recordDates(yaml, inHead, docText(body) != docText(previous.Body), "overview_updated")
-	if markdown.Meta.Lifecycle == "active" {
-		if _, problems, err := SourceSections(root, source); err != nil {
-			return "", err
-		} else if len(problems) > 0 {
-			return "", fmt.Errorf("source %s: %s", source, strings.Join(problems, "; "))
-		}
-		hash, err := SourceHash(root, source)
-		if err != nil {
-			return "", err
-		}
-		yaml = updateScalar(yaml, "source_hash", hash)
-	}
-	return renderMarkdown(yaml, body), nil
+	return nil
 }
 
 func confirmEntry(root, kind string, markdown Markdown, previous Markdown, inHead bool) (string, error) {
@@ -349,7 +401,7 @@ func confirmEntry(root, kind string, markdown Markdown, previous Markdown, inHea
 		body = JoinParts(names, parts)
 	}
 	yaml = updateList(yaml, "affects", uniqueSorted(markdown.Meta.Affects))
-	yaml = recordDates(yaml, inHead, strings.TrimSpace(body) != strings.TrimSpace(previous.Body), "updated")
+	yaml = recordDates(yaml, inHead, strings.TrimSpace(body) != strings.TrimSpace(previous.Body))
 	return renderMarkdown(yaml, body), nil
 }
 
@@ -368,7 +420,7 @@ func checkCommon(markdown Markdown) (string, error) {
 // ponytail: comparing against HEAD means a second confirm on a later day of
 // the same uncommitted edit moves the date again; store a body hash if that
 // ever matters.
-func recordDates(yaml string, inHead, changed bool, updatedKey string) string {
+func recordDates(yaml string, inHead, changed bool) string {
 	if !inHead {
 		if !hasKey(yaml, "created") {
 			yaml = updateScalar(yaml, "created", today())
@@ -376,7 +428,7 @@ func recordDates(yaml string, inHead, changed bool, updatedKey string) string {
 		return yaml
 	}
 	if changed {
-		yaml = updateScalar(yaml, updatedKey, today())
+		yaml = updateScalar(yaml, "updated", today())
 	}
 	return yaml
 }
@@ -421,6 +473,6 @@ func confirmFeatureSpec(root string, markdown, previous Markdown, inHead bool) (
 		}
 	}
 	yaml = updateList(yaml, "affects", uniqueSorted(markdown.Meta.Affects))
-	yaml = recordDates(yaml, inHead, strings.TrimSpace(markdown.Body) != strings.TrimSpace(previous.Body), "updated")
+	yaml = recordDates(yaml, inHead, strings.TrimSpace(markdown.Body) != strings.TrimSpace(previous.Body))
 	return renderMarkdown(yaml, markdown.Body), nil
 }

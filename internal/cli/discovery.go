@@ -14,17 +14,15 @@ import (
 type ListCmd struct {
 	Kind  string `arg:"" optional:"" enum:"files,features,guides,orphans" default:"files"`
 	Stale bool   `help:"Only stale active docs (files only)."`
-	All   bool   `help:"Include superseded/archived entries."`
 }
 
 type QueryCmd struct {
 	Targets []string `arg:"" optional:"" help:"Source paths, or feature or guide refs (or - for stdin)."`
-	All     bool     `help:"Include historical related docs."`
 }
 
 type FindCmd struct {
 	Term string `arg:"" help:"Name or title substring."`
-	All  bool   `help:"Include historical entries."`
+	All  bool   `help:"Include archived records outside the repository."`
 }
 
 type WhereCmd struct {
@@ -48,7 +46,7 @@ func (cmd *ListCmd) Run(ctx *Context) error {
 	case "files":
 		items, err = core.ListFiles(root, core.FileFilter{StaleOnly: cmd.Stale})
 	case "features", "guides":
-		items, err = core.ListRegistry(root, cmd.Kind, cmd.All)
+		items, err = core.ListRegistry(root, cmd.Kind)
 	case "orphans":
 		items, err = core.ListOrphans(root)
 	}
@@ -86,9 +84,9 @@ func (cmd *QueryCmd) Run(ctx *Context) error {
 		display := displayTarget(ctx.CWD, root, raw, resolved)
 		var value any
 		if batch != nil {
-			value, err = batch.Query(resolved, cmd.All)
+			value, err = batch.Query(resolved)
 		} else {
-			value, err = core.Query(root, resolved, cmd.All)
+			value, err = core.Query(root, resolved)
 		}
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %s", display, sanitizeWorkspacePaths(ctx.CWD, root, err.Error())))
@@ -120,7 +118,7 @@ func (cmd *FindCmd) Run(ctx *Context) error {
 		return err
 	}
 	ctx.Root = root
-	hits, err := core.Find(root, cmd.Term, cmd.All)
+	hits, err := core.Find(root, cmd.Term)
 	if err != nil {
 		return err
 	}
@@ -130,6 +128,21 @@ func (cmd *FindCmd) Run(ctx *Context) error {
 			target = relPOSIX(ctx.CWD, root, target)
 		}
 		fmt.Fprintf(ctx.Stdout, "%s — %s · %s\n", target, hit.Title, hit.Kind)
+	}
+	if !cmd.All {
+		return nil
+	}
+	archived, err := core.FindArchived(root, cmd.Term)
+	if err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	for _, hit := range archived {
+		path := hit.Path
+		if home != "" && strings.HasPrefix(path, home+string(filepath.Separator)) {
+			path = "~" + path[len(home):]
+		}
+		fmt.Fprintf(ctx.Stdout, "%s — %s · archived\n", filepath.ToSlash(path), hit.Title)
 	}
 	return nil
 }
@@ -168,18 +181,16 @@ func printItems(writer io.Writer, cwd, root, kind string, items any) error {
 			switch kind {
 			case "features":
 				specRel := featureDocRelPath(root, item.File)
-				fmt.Fprintf(writer, "%s · %s%s%s · %s\n",
+				fmt.Fprintf(writer, "%s · %s%s · %s\n",
 					relPOSIX(cwd, root, specRel),
 					item.Status,
 					progress(item.Done, item.Total),
-					lifecycleSuffix(item.Lifecycle),
 					item.Title,
 				)
 			default:
 				guideRel := core.DotDir + "/guides/" + item.File
-				fmt.Fprintf(writer, "%s%s · %s\n",
+				fmt.Fprintf(writer, "%s · %s\n",
 					relPOSIX(cwd, root, guideRel),
-					lifecycleSuffix(item.Lifecycle),
 					item.Title,
 				)
 			}
@@ -198,14 +209,6 @@ func featureDocRelPath(root, file string) string {
 		return core.DotDir + "/features/" + file
 	}
 	return core.DotDir + "/features/" + strings.TrimSuffix(file, ".md") + "/SPEC.md"
-}
-
-// lifecycleSuffix returns " · <lifecycle>", or "" for active, the default.
-func lifecycleSuffix(lifecycle string) string {
-	if lifecycle == "" || lifecycle == "active" {
-		return ""
-	}
-	return " · " + lifecycle
 }
 
 // progress returns " done/total", or "" when there are no checkboxes.

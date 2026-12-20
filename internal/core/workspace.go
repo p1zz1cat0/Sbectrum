@@ -99,7 +99,10 @@ func Init(path string) (string, Config, error) {
 		roots = []string{"Sources"}
 	}
 	config := Config{Schema: configSchema, SourceRoots: roots, Include: defaultInclude, Ignore: []string{}}
-	if err := writeConfigMap(root, map[string]any{"schema": config.Schema, "source_roots": config.SourceRoots, "include": config.Include, "ignore": config.Ignore}); err != nil {
+	if err := writeConfigMap(root, map[string]any{"schema": config.Schema, "id": newRepoID(), "source_roots": config.SourceRoots, "include": config.Include, "ignore": config.Ignore}); err != nil {
+		return "", Config{}, err
+	}
+	if _, err := appendGitignore(root, []string{confirmedRel}); err != nil {
 		return "", Config{}, err
 	}
 	return root, config, nil
